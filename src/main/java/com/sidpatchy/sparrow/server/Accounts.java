@@ -4,6 +4,8 @@ import static com.sidpatchy.sparrow.server.Database.*;
 import static com.sidpatchy.sparrow.server.Server.*;
 
 import io.javalin.http.Context;
+import io.javalin.http.Cookie;
+import io.javalin.http.SameSite;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -165,12 +167,30 @@ final class Accounts {
         }
     }
 
+    private static final String SESSION_COOKIE = "sparrow_session";
+    private static final int SESSION_SECONDS = 30 * 24 * 60 * 60;
+
+    private record Verified(String username, String credential) {}
+
     String authenticate(Context ctx) throws Exception {
+        if (OidcService.accessToken(ctx) == null
+                && param(ctx, "apiKey") == null
+                && param(ctx, "u") == null
+                && ctx.cookie(SESSION_COOKIE) != null) {
+            String user = browserUser(ctx);
+            if (!user.equals(param(ctx, "sessionUser")))
+                throw new ApiError(40, "Browser session changed; reload the player");
+            return user;
+        }
+        return verify(ctx).username();
+    }
+
+    private Verified verify(Context ctx) throws Exception {
         String bearer = OidcService.accessToken(ctx);
         if (bearer != null) {
             if (oidc == null) throw new ApiError(40, "OIDC authentication is not configured");
             try {
-                return oidc.bearer(bearer);
+                return new Verified(oidc.bearer(bearer), null);
             } catch (ApiError e) {
                 throw e;
             } catch (Exception e) {
@@ -180,56 +200,15 @@ final class Accounts {
         }
         if (param(ctx, "apiKey") != null) {
             String hash = hash(param(ctx, "apiKey"));
-            var rows =
-                    database.read(c ->
-                            rows(
-                                    c,
-                                    "SELECT a.username FROM api_key k JOIN account a ON"
-                                        + " a.username=k.username WHERE k.token_hash=? AND"
-                                        + " a.active=1 AND NOT EXISTS(SELECT 1 FROM oidc_identity i"
-                                        + " WHERE i.username=a.username)",
-                                    hash));
-            if (rows.isEmpty() && oidc != null)
-                rows =
-                        database.read(c ->
-                                rows(
-                                        c,
-                                        """
-                                        SELECT a.username FROM oidc_credential k JOIN account a ON a.username=k.username
-                                        JOIN oidc_identity i ON i.username=a.username WHERE k.token_hash=? AND k.kind='apiKey'
-                                        AND k.expires_at>? AND a.active=1 AND i.issuer=? AND i.authorized=1
-                                        """,
-                                        hash,
-                                        System.currentTimeMillis(),
-                                        oidc.issuer()));
-            if (rows.isEmpty()) throw new ApiError(44, "Invalid API key");
-            return (String) rows.getFirst().get("username");
+            String user = database.read(c -> keyUser(c, hash));
+            if (user == null) throw new ApiError(44, "Invalid API key");
+            return new Verified(user, "key:" + hash);
         }
         String user = required(ctx, "u");
-        var candidates =
-                database.read(c ->
-                        rows(
-                                c,
-                                """
-                                SELECT a.secret FROM account a WHERE a.username=? AND a.active=1 AND a.secret<>''
-                                AND NOT EXISTS(SELECT 1 FROM oidc_identity i WHERE i.username=a.username)
-                                """,
-                                user));
-        if (candidates.isEmpty() && oidc != null)
-            candidates =
-                    database.read(c ->
-                            rows(
-                                    c,
-                                    """
-                                    SELECT k.secret FROM oidc_credential k JOIN account a ON a.username=k.username
-                                    JOIN oidc_identity i ON i.username=a.username WHERE a.username=? AND a.active=1
-                                    AND i.issuer=? AND i.authorized=1 AND k.kind='appPassword' AND k.expires_at>?
-                                    """,
-                                    user,
-                                    oidc.issuer(),
-                                    System.currentTimeMillis()));
+        var candidates = database.read(c -> passwordCandidates(c, user));
         for (var candidate : candidates) {
-            String password = decrypt(user, (String) candidate.get("secret"));
+            String encrypted = (String) candidate.get("secret");
+            String password = decrypt(user, encrypted);
             String salt = param(ctx, "s"), token = param(ctx, "t"), supplied = param(ctx, "p");
             if (salt != null
                     && !salt.isBlank()
@@ -238,13 +217,155 @@ final class Accounts {
                 byte[] expected =
                         MessageDigest.getInstance("MD5")
                                 .digest((password + salt).getBytes(StandardCharsets.UTF_8));
-                if (MessageDigest.isEqual(expected, HexFormat.of().parseHex(token))) return user;
+                if (MessageDigest.isEqual(expected, HexFormat.of().parseHex(token)))
+                    return new Verified(user, "password:" + hash(encrypted));
             } else if (supplied != null
                     && MessageDigest.isEqual(
                             password.getBytes(StandardCharsets.UTF_8),
-                            decodePassword(supplied).getBytes(StandardCharsets.UTF_8))) return user;
+                            decodePassword(supplied).getBytes(StandardCharsets.UTF_8)))
+                return new Verified(user, "password:" + hash(encrypted));
         }
         throw new ApiError(40, "Invalid credentials");
+    }
+
+    private String keyUser(Connection c, String hash) throws SQLException {
+        var result =
+                rows(
+                        c,
+                        """
+                        SELECT a.username FROM api_key k JOIN account a ON a.username=k.username
+                        WHERE k.token_hash=? AND a.active=1
+                        AND NOT EXISTS(SELECT 1 FROM oidc_identity i WHERE i.username=a.username)
+                        """,
+                        hash);
+        if (result.isEmpty() && oidc != null)
+            result =
+                    rows(
+                            c,
+                            """
+                            SELECT a.username FROM oidc_credential k JOIN account a ON a.username=k.username
+                            JOIN oidc_identity i ON i.username=a.username WHERE k.token_hash=? AND k.kind='apiKey'
+                            AND k.expires_at>? AND a.active=1 AND i.issuer=? AND i.authorized=1
+                            """,
+                            hash,
+                            System.currentTimeMillis(),
+                            oidc.issuer());
+        return result.isEmpty() ? null : (String) result.getFirst().get("username");
+    }
+
+    private List<Map<String, Object>> passwordCandidates(Connection c, String user)
+            throws SQLException {
+        var candidates =
+                rows(
+                        c,
+                        """
+                        SELECT a.secret FROM account a WHERE a.username=? AND a.active=1 AND a.secret<>''
+                        AND NOT EXISTS(SELECT 1 FROM oidc_identity i WHERE i.username=a.username)
+                        """,
+                        user);
+        if (candidates.isEmpty() && oidc != null)
+            candidates =
+                    rows(
+                            c,
+                            """
+                            SELECT k.secret FROM oidc_credential k JOIN account a ON a.username=k.username
+                            JOIN oidc_identity i ON i.username=a.username WHERE a.username=? AND a.active=1
+                            AND i.issuer=? AND i.authorized=1 AND k.kind='appPassword' AND k.expires_at>?
+                            """,
+                            user,
+                            oidc.issuer(),
+                            System.currentTimeMillis());
+        return candidates;
+    }
+
+    private boolean credentialValid(Connection c, String user, String credential)
+            throws SQLException {
+        if (credential.startsWith("key:")) return user.equals(keyUser(c, credential.substring(4)));
+        return passwordCandidates(c, user).stream()
+                .anyMatch(row -> credential.equals("password:" + hash((String) row.get("secret"))));
+    }
+
+    private static void requireBrowser(Context ctx) {
+        if (!"same-origin".equals(ctx.header("Sec-Fetch-Site")))
+            throw new ApiError(50, "Browser sessions require same-origin requests");
+        ctx.header("Cache-Control", "no-store");
+    }
+
+    private static void sessionCookie(Context ctx, String value, int age) {
+        boolean secure =
+                ctx.req().isSecure()
+                        || !Set.of("localhost", "127.0.0.1", "::1", "[::1]")
+                                .contains(ctx.req().getServerName());
+        ctx.cookie(
+                new Cookie(
+                        SESSION_COOKIE, value, "/rest", age, secure, true, null, SameSite.STRICT));
+    }
+
+    String createBrowserSession(Context ctx) throws Exception {
+        requireBrowser(ctx);
+        if (!ctx.method().name().equals("POST")) throw new ApiError(10, "POST required");
+        Verified verified = verify(ctx);
+        if (verified.credential() == null)
+            throw new ApiError(40, "Use a password or device credential");
+        byte[] bytes = new byte[32];
+        random.nextBytes(bytes);
+        String token = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+        database.write(c -> {
+            if (!credentialValid(c, verified.username(), verified.credential()))
+                throw new ApiError(40, "Credential is no longer valid");
+            update(c, "DELETE FROM web_session WHERE expires_at<=?", System.currentTimeMillis());
+            String previous = ctx.cookie(SESSION_COOKIE);
+            if (previous != null)
+                update(c, "DELETE FROM web_session WHERE token_hash=?", hash(previous));
+            update(
+                    c,
+                    "INSERT INTO web_session VALUES(?,?,?,?)",
+                    hash(token),
+                    verified.username(),
+                    verified.credential(),
+                    System.currentTimeMillis() + SESSION_SECONDS * 1000L);
+            return null;
+        });
+        sessionCookie(ctx, token, SESSION_SECONDS);
+        return verified.username();
+    }
+
+    String browserUser(Context ctx) throws SQLException {
+        requireBrowser(ctx);
+        String token = ctx.cookie(SESSION_COOKIE);
+        if (token == null) throw new ApiError(40, "No browser session");
+        return database.read(c -> {
+            var sessions =
+                    rows(
+                            c,
+                            "SELECT username,credential FROM web_session WHERE token_hash=? AND"
+                                + " expires_at>?",
+                            hash(token),
+                            System.currentTimeMillis());
+            if (!sessions.isEmpty()) {
+                var session = sessions.getFirst();
+                String user = (String) session.get("username");
+                if (credentialValid(c, user, (String) session.get("credential"))) return user;
+            }
+            throw new ApiError(40, "Browser session expired");
+        });
+    }
+
+    void endBrowserSession(Context ctx) throws SQLException {
+        requireBrowser(ctx);
+        if (!ctx.method().name().equals("POST")) throw new ApiError(10, "POST required");
+        String token = ctx.cookie(SESSION_COOKIE);
+        if (token != null)
+            database.write(c -> {
+                var session =
+                        rows(c, "SELECT username FROM web_session WHERE token_hash=?", hash(token));
+                if (!session.isEmpty()
+                        && !session.getFirst().get("username").equals(param(ctx, "sessionUser")))
+                    throw new ApiError(40, "Browser session changed; reload the player");
+                update(c, "DELETE FROM web_session WHERE token_hash=?", hash(token));
+                return null;
+            });
+        sessionCookie(ctx, "", 0);
     }
 
     static String hash(String token) {

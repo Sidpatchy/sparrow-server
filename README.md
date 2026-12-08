@@ -284,6 +284,10 @@ Authenticated calls use `u`, `s`, and `t` (hex MD5 of password + salt), `u` and
 - `stream` supports direct play (`format=raw`) and FFmpeg output (`format=mp3`,
   `opus`, or `flac`; `maxBitRate` in kbps for lossy formats). The `transcodeOffset`
   and `transcoding` extensions provide seeking and client profile negotiation.
+  `sparrowDownloadTranscoding` adds `downloadSparrowAudio` (`id`, `format=opus|mp3`,
+  `maxBitRate=32..320` in kbps). It requires the download role, applies the
+  listener's bitrate cap and supports byte ranges over completed encodes. Encodes
+  share a 4 GiB temporary cache. `download` continues to return the original.
   `hls.m3u8` serves adaptive AAC audio HLS and `download` serves original audio
   to authorized listeners. `getCoverArt`
   serves stored covers and optional thumbnails. `scrobble` stores timestamped submissions;
@@ -303,7 +307,8 @@ Authenticated calls use `u`, `s`, and `t` (hex MD5 of password + salt), `u` and
 - **`sparrowExperience` v1:** `getSparrowLibraryOverview` reports available
   catalog counts, `getSparrowRecentPlays` merges dated local and Plex plays for
   the authenticated listener, and `getSparrowWaveform?id=TRACK_ID` returns
-  96 normalized audio amplitude peaks with known sample rate and bit depth.
+  96 normalized audio amplitude peaks, a 512-point relative RMS loudness
+  envelope, and known sample rate and bit depth.
 - `createPlaylist`, `updatePlaylist`, `deletePlaylist`, `getPlaylists`, and
   `getPlaylist` support writable private/public playlists. `star`, `unstar`,
   `getStarred`, `getStarred2`, and `setRating` provide per-listener annotations.

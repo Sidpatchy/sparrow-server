@@ -20,6 +20,7 @@ final class Server {
     private final Accounts accounts;
     private final LibraryScan scanner;
     private final Transcoding transcoding;
+    private final DownloadEncodes downloadEncodes = new DownloadEncodes();
     private final Hls hls;
     private final Jukebox jukebox;
     private final Podcasts podcasts;
@@ -52,6 +53,7 @@ final class Server {
                                 });
                             }
                             config.events.serverStopped(search::close);
+                            config.events.serverStopped(downloadEncodes::close);
                             config.events.serverStopped(scanner::stop);
                             config.events.serverStopped(hls::close);
                             config.events.serverStopped(jukebox::close);
@@ -164,12 +166,35 @@ final class Server {
                                 "sparrowGuestDJ",
                                 "sparrowStatistics",
                                 "sparrowExperience",
-                                "sparrowManagement"))
+                                "sparrowDownloadTranscoding",
+                                "sparrowManagement",
+                                "sparrowWebSession"))
                     extensions.add(Map.of("name", name, "versions", List.of(1)));
                 extensions.add(Map.of("name", "songLyrics", "versions", List.of(1, 2)));
                 if (accounts.oidc() != null)
                     extensions.add(Map.of("name", "sparrowOidc", "versions", List.of(1)));
                 Responses.send(ctx, format, Map.of("openSubsonicExtensions", extensions));
+                return;
+            }
+            if (List.of("createSparrowSession", "getSparrowSession", "deleteSparrowSession")
+                    .contains(method)) {
+                validateVersion(ctx);
+                Map<String, ?> session =
+                        switch (method) {
+                            case "createSparrowSession" ->
+                                    Map.of(
+                                            "session",
+                                            Map.of("username", accounts.createBrowserSession(ctx)));
+                            case "getSparrowSession" ->
+                                    Map.of(
+                                            "session",
+                                            Map.of("username", accounts.browserUser(ctx)));
+                            default -> {
+                                accounts.endBrowserSession(ctx);
+                                yield Map.of();
+                            }
+                        };
+                Responses.send(ctx, format, session);
                 return;
             }
             if (method.equals("tokenInfo")
@@ -208,10 +233,12 @@ final class Server {
                 ctx.contentType(art.mime()).result(art.bytes());
                 return;
             }
-            if (method.equals("stream") || method.equals("download")) {
+            if (method.equals("stream")
+                    || method.equals("download")
+                    || method.equals("downloadSparrowAudio")) {
                 accounts.requireRole(user, method.equals("stream") ? "stream" : "download");
-                if (method.equals("download")) {
-                    download(ctx);
+                if (!method.equals("stream")) {
+                    download(ctx, method.equals("downloadSparrowAudio"), user);
                     return;
                 }
                 stream(ctx, user);
@@ -641,7 +668,7 @@ final class Server {
         }
     }
 
-    private void download(Context ctx) throws Exception {
+    private void download(Context ctx, boolean encoded, String user) throws Exception {
         var track = db.read(c -> media(c, podcasts, required(ctx, "id")));
         Path path = Path.of((String) track.get("path"));
         if (!Files.isRegularFile(path)
@@ -649,7 +676,18 @@ final class Server {
                 || Files.size(path) != ((Number) track.get("bytes")).longValue()) {
             throw new Missing("Track changed or unavailable");
         }
-        RawStream.send(ctx, path, Catalog.mime((String) track.get("suffix")));
+        if (encoded) {
+            int requested = integer(ctx, "maxBitRate", 128, 32, 320);
+            int cap =
+                    db.read(c ->
+                            ((Number) Accounts.account(c, user).get("max_bitrate")).intValue());
+            downloadEncodes.send(
+                    ctx,
+                    path,
+                    path + ":" + track.get("sha256") + ":" + Files.getLastModifiedTime(path),
+                    required(ctx, "format"),
+                    cap > 0 ? Math.min(cap, requested) : requested);
+        } else RawStream.send(ctx, path, Catalog.mime((String) track.get("suffix")));
     }
 
     static Map<String, Object> media(Connection c, Podcasts podcasts, String id)

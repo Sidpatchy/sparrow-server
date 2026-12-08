@@ -10,6 +10,8 @@ info:
     Sparrow is an audio server: music and RSS podcasts are supported. Video listings are empty; video info and captions return not-found for all IDs. Audio HTTP/HLS streaming and opt-in hardware jukebox playback are available. The server advertises supported extension versions only; transcoding decisions support HTTP audio profiles, songLyrics v1/v2 provides line-level and Enhanced LRC word timing. CLI administration is documented in README.
 
     When Authentik is configured, verified OAuth access tokens can be sent via Authorization: Bearer. Browser SSO issues expiring per-device API keys or app passwords for ordinary OpenSubsonic clients. See /auth/oidc/status and /auth/oidc/login. These are Sparrow-specific auth endpoints; the standard tokenInfo endpoint still requires apiKey.
+
+    The same-origin web player may exchange valid password or API-key credentials for an HttpOnly browser session cookie. Sessions expire after 30 days or when the original credential is no longer valid. Cookie-authenticated requests require the browser's same-origin Sec-Fetch-Site header and a sessionUser parameter matching the signed-in username (except for session discovery). This prevents a tab from accidentally using another listener's session after an account switch.
 servers:
 - {url: /, description: Current Sparrow server}
 security:
@@ -20,6 +22,7 @@ security:
   password: []
 - apiKey: []
 - oidcBearer: []
+- browserSession: []
 tags:
 - {name: System, description: Protocol discovery and health}
 - {name: Library, description: Artist and concrete-edition browsing}
@@ -3585,6 +3588,50 @@ paths:
                   id: {type: string}
       responses:
         '200': {$ref: '#/components/responses/GetSparrowWaveform'}
+  /rest/createSparrowSession:
+    post:
+      tags: [System]
+      operationId: createSparrowSession
+      summary: Sign in to the same-origin web player
+      description: Exchanges a password or API key for a 30-day HttpOnly SameSite Strict cookie. Replaces any previous browser session.
+      security: [{}]
+      parameters:
+      - {$ref: '#/components/parameters/SameOrigin'}
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              allOf:
+              - {$ref: '#/components/schemas/FormAuthentication'}
+              - {$ref: '#/components/schemas/FormOptions'}
+      responses:
+        '200': {$ref: '#/components/responses/SparrowSession'}
+  /rest/getSparrowSession:
+    get:
+      tags: [System]
+      operationId: getSparrowSession
+      summary: Restore the current browser session
+      security:
+      - browserSession: []
+      parameters:
+      - {$ref: '#/components/parameters/SameOrigin'}
+      - {$ref: '#/components/parameters/Format'}
+      responses:
+        '200': {$ref: '#/components/responses/SparrowSession'}
+  /rest/deleteSparrowSession:
+    post:
+      tags: [System]
+      operationId: deleteSparrowSession
+      summary: Revoke the current browser session and clear its cookie
+      security:
+      - browserSession: []
+      - {}
+      parameters:
+      - {$ref: '#/components/parameters/SameOrigin'}
+      - {$ref: '#/components/parameters/Format'}
+      responses:
+        '200': {$ref: '#/components/responses/Ping'}
   /rest/getSparrowLibrarySettings:
     get:
       tags: [System]
@@ -4188,6 +4235,55 @@ paths:
         in: header
         schema: {type: string, example: bytes=0-1023}
         description: Byte range for raw playback. Transcoded output is sequential.
+  /rest/downloadSparrowAudio:
+    parameters:
+    - name: Range
+      in: header
+      schema: {type: string, example: bytes=0-1023}
+    get:
+      tags: [Media]
+      operationId: downloadSparrowAudio
+      summary: Download a complete server-encoded audio file
+      description: Requires the download role and sparrowDownloadTranscoding extension. The account bitrate limit applies.
+      parameters:
+      - {$ref: '#/components/parameters/ClientVersion'}
+      - {$ref: '#/components/parameters/ClientName'}
+      - {$ref: '#/components/parameters/Format'}
+      - {$ref: '#/components/parameters/Callback'}
+      - {name: id, in: query, required: true, schema: {type: string}}
+      - {name: format, in: query, required: true, schema: {type: string, enum: [opus, mp3]}}
+      - {name: maxBitRate, in: query, schema: {type: integer, minimum: 32, maximum: 320, default: 128}}
+      responses:
+        '200': {$ref: '#/components/responses/Download'}
+        '206': {$ref: '#/components/responses/PartialDownload'}
+        '416': {description: Requested byte range cannot be satisfied.}
+        '500': {description: Encoding or I/O failure.}
+    post:
+      tags: [Media]
+      operationId: downloadSparrowAudioPost
+      summary: Download a complete server-encoded audio file (form POST)
+      security:
+      - oidcBearer: []
+      - {}
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              allOf:
+              - {$ref: '#/components/schemas/FormAuthentication'}
+              - {$ref: '#/components/schemas/FormOptions'}
+              - type: object
+                required: [id, format]
+                properties:
+                  id: {type: string}
+                  format: {type: string, enum: [opus, mp3]}
+                  maxBitRate: {type: integer, minimum: 32, maximum: 320, default: 128}
+      responses:
+        '200': {$ref: '#/components/responses/Download'}
+        '206': {$ref: '#/components/responses/PartialDownload'}
+        '416': {description: Requested byte range cannot be satisfied.}
+        '500': {description: Encoding or I/O failure.}
   /rest/getAvatar:
     get:
       tags: [Users]
@@ -5995,7 +6091,18 @@ components:
       scheme: bearer
       description: An Authentik OAuth2 access token for the configured Sparrow provider. Introspection and userinfo
         are performed for each bearer authentication.
+    browserSession:
+      type: apiKey
+      in: cookie
+      name: sparrow_session
+      description: HttpOnly same-origin browser session issued by createSparrowSession. Include the sessionUser query or form parameter for authenticated operations other than getSparrowSession.
   parameters:
+    SameOrigin:
+      name: Sec-Fetch-Site
+      in: header
+      required: true
+      description: Automatically supplied by the browser for same-origin requests.
+      schema: {type: string, const: same-origin}
     Format:
       name: f
       in: query
@@ -7000,6 +7107,19 @@ components:
           schema: {$ref: '#/components/schemas/GetSparrowWaveformEnvelope'}
         application/javascript:
           schema: {type: string, description: JSONP callback wrapper.}
+    SparrowSession:
+      description: Browser session response; check status even when HTTP status is 200.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [subsonic-response]
+            properties:
+              subsonic-response: {$ref: '#/components/schemas/SparrowSessionEnvelope'}
+        application/xml:
+          schema: {$ref: '#/components/schemas/SparrowSessionEnvelope'}
+        application/javascript:
+          schema: {type: string, description: JSONP callback wrapper.}
     SparrowLibrarySettings:
       description: Subsonic response; check status even when HTTP status is 200.
       content:
@@ -7117,6 +7237,12 @@ components:
           schema: {$ref: '#/components/schemas/ChangePasswordEnvelope'}
         application/javascript:
           schema: {type: string, description: JSONP callback wrapper.}
+    PartialDownload:
+      description: A byte range of the encoded file.
+      headers:
+        Content-Range: {schema: {type: string}}
+      content:
+        audio/*: {schema: {type: string, format: binary}}
     Download:
       description: Audio/image bytes on success; Subsonic error envelope on protocol failure.
       content:
@@ -8464,6 +8590,7 @@ components:
         t: {type: string, pattern: '^[0-9A-Fa-f]{32}$'}
         p: {type: string, description: 'Legacy password or enc:hex password.'}
         apiKey: {type: string, description: Opaque API key.}
+        sessionUser: {type: string, description: Expected username for same-origin browser session authentication.}
       anyOf:
       - required: [u, s, t]
       - required: [u, p]
@@ -8475,8 +8602,8 @@ components:
           - required: [t]
           - required: [p]
           - required: [apiKey]
-      description: 'Supply salted-token, legacy password, or API key form authentication, or omit form credentials
-        when authenticating through the Authorization: Bearer header.'
+      description: 'Supply salted-token, legacy password, or API key form authentication, or omit these credentials
+        when authenticating through the Authorization: Bearer header or a same-origin browser session cookie.'
     FormOptions:
       type: object
       properties:
@@ -9603,8 +9730,28 @@ components:
                   minItems: 96
                   maxItems: 96
                   items: {type: number, minimum: 0, maximum: 1}
+                loudness:
+                  description: Relative RMS loudness envelope with a 35 dB floor and nonlinear contrast scaling.
+                  type: array
+                  minItems: 512
+                  maxItems: 512
+                  items: {type: number, minimum: 0, maximum: 1}
                 samplingRate: {type: integer, minimum: 1}
                 bitDepth: {type: integer, minimum: 1}
+      - {$ref: '#/components/schemas/Failure'}
+      xml: {name: subsonic-response, namespace: 'http://subsonic.org/restapi'}
+    SparrowSessionEnvelope:
+      oneOf:
+      - allOf:
+        - {$ref: '#/components/schemas/Success'}
+        - type: object
+          required: [session]
+          properties:
+            session:
+              type: object
+              required: [username]
+              properties:
+                username: {type: string}
       - {$ref: '#/components/schemas/Failure'}
       xml: {name: subsonic-response, namespace: 'http://subsonic.org/restapi'}
     SparrowLibrarySettingsEnvelope:

@@ -68,6 +68,103 @@ class EditionPlaybackTest {
     }
 
     @Test
+    void browserSessionsRestoreAndRevokeWithoutSavingPasswords() throws Exception {
+        var created =
+                sessionRequest("createSparrowSession", null, "same-origin", "u=alice&p=first");
+        var envelope = Responses.JSON.readTree(created.body()).get("subsonic-response");
+        assertEquals("alice", envelope.at("/session/username").asText());
+        String setCookie = created.headers().firstValue("Set-Cookie").orElseThrow();
+        assertTrue(setCookie.contains("HttpOnly"));
+        assertTrue(setCookie.toLowerCase().contains("samesite=strict"));
+        assertTrue(setCookie.contains("Max-Age=2592000"));
+        String cookie = setCookie.split(";", 2)[0];
+        assertEquals(
+                "alice",
+                sessionBody(sessionRequest("getSparrowSession", cookie, "same-origin", null))
+                        .at("/session/username")
+                        .asText());
+        assertEquals(
+                "ok",
+                sessionBody(sessionRequest("ping", cookie, "same-origin", "sessionUser=alice"))
+                        .get("status")
+                        .asText());
+        assertEquals(
+                40,
+                sessionBody(sessionRequest("ping", cookie, "same-origin", "sessionUser=bob"))
+                        .at("/error/code")
+                        .asInt());
+        assertEquals(
+                50,
+                sessionBody(sessionRequest("ping", cookie, "same-site", null))
+                        .at("/error/code")
+                        .asInt());
+        assertEquals(
+                40,
+                sessionBody(sessionRequest("ping", cookie, "same-origin", "u=bob&p=wrong"))
+                        .at("/error/code")
+                        .asInt());
+        assertEquals(
+                "ok",
+                sessionBody(
+                                sessionRequest(
+                                        "deleteSparrowSession",
+                                        cookie,
+                                        "same-origin",
+                                        "sessionUser=alice"))
+                        .get("status")
+                        .asText());
+        assertEquals(
+                40,
+                sessionBody(sessionRequest("getSparrowSession", cookie, "same-origin", null))
+                        .at("/error/code")
+                        .asInt());
+
+        String apiKey = Accounts.createKey(db, "alice", "browser test");
+        String keyCookie =
+                sessionRequest("createSparrowSession", null, "same-origin", "apiKey=" + apiKey)
+                        .headers()
+                        .firstValue("Set-Cookie")
+                        .orElseThrow()
+                        .split(";", 2)[0];
+        assertEquals(
+                "alice",
+                sessionBody(sessionRequest("getSparrowSession", keyCookie, "same-origin", null))
+                        .at("/session/username")
+                        .asText());
+        db.write(c -> {
+            Database.update(c, "DELETE FROM api_key WHERE token_hash=?", Accounts.hash(apiKey));
+            return null;
+        });
+        assertEquals(
+                40,
+                sessionBody(sessionRequest("getSparrowSession", keyCookie, "same-origin", null))
+                        .at("/error/code")
+                        .asInt());
+    }
+
+    private HttpResponse<String> sessionRequest(
+            String method, String cookie, String site, String form) throws Exception {
+        var request =
+                HttpRequest.newBuilder(
+                                URI.create(
+                                        "http://127.0.0.1:"
+                                                + server.port()
+                                                + "/rest/"
+                                                + method
+                                                + ".view?v=1.16.1&c=test&f=json"))
+                        .header("Sec-Fetch-Site", site);
+        if (cookie != null) request.header("Cookie", cookie);
+        if (form != null)
+            request.header("Content-Type", "application/x-www-form-urlencoded")
+                    .POST(HttpRequest.BodyPublishers.ofString(form));
+        return client.send(request.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private JsonNode sessionBody(HttpResponse<String> response) throws Exception {
+        return Responses.JSON.readTree(response.body()).get("subsonic-response");
+    }
+
+    @Test
     void fiveEditionsOneDiscographyAndIndependentPreferences() throws Exception {
         String preferred = null;
         for (int i = 0; i < 5; i++) {
@@ -102,6 +199,10 @@ class EditionPlaybackTest {
                 api("alice", "getSparrowWaveform", "id=" + view.at("/album/song/0/id").asText())
                         .get("waveform");
         assertEquals(96, waveform.get("peak").size());
+        assertEquals(512, waveform.get("loudness").size());
+        for (var level : waveform.get("loudness")) {
+            assertTrue(level.asDouble() >= 0 && level.asDouble() <= 1);
+        }
         assertTrue(waveform.get("samplingRate").asInt() > 0);
         assertEquals("Disc one", view.at("/album/song/0/title").asText());
         assertEquals("Disc two", view.at("/album/song/1/title").asText());
@@ -166,6 +267,38 @@ class EditionPlaybackTest {
                         HttpRequest.newBuilder(uri("alice", "download", "id=" + track)).build(),
                         HttpResponse.BodyHandlers.ofByteArray());
         assertArrayEquals(stream.body(), downloaded.body());
+        api("alice", "updateUser", "username=bob&downloadRole=false");
+        var denied =
+                client.send(
+                        HttpRequest.newBuilder(
+                                        uri(
+                                                "bob",
+                                                "downloadSparrowAudio",
+                                                "id=" + track + "&format=opus"))
+                                .build(),
+                        HttpResponse.BodyHandlers.ofString());
+        var envelope = Responses.JSON.readTree(denied.body());
+        ApiContract.validate("downloadSparrowAudio", "get", envelope);
+        assertEquals(50, envelope.at("/subsonic-response/error/code").asInt());
+        for (String format : java.util.List.of("opus", "mp3")) {
+            URI encoded =
+                    uri(
+                            "alice",
+                            "downloadSparrowAudio",
+                            "id=" + track + "&format=" + format + "&maxBitRate=96");
+            var full =
+                    client.send(
+                            HttpRequest.newBuilder(encoded).build(),
+                            HttpResponse.BodyHandlers.ofByteArray());
+            assertEquals(
+                    Catalog.mime(format), full.headers().firstValue("Content-Type").orElseThrow());
+            var slice =
+                    client.send(
+                            HttpRequest.newBuilder(encoded).header("Range", "bytes=0-31").build(),
+                            HttpResponse.BodyHandlers.ofByteArray());
+            assertEquals(206, slice.statusCode());
+            assertArrayEquals(java.util.Arrays.copyOf(full.body(), 32), slice.body());
+        }
         var partial =
                 client.send(
                         HttpRequest.newBuilder(uri("alice", "stream", "id=" + track))

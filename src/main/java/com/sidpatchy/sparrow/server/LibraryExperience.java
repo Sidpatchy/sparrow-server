@@ -12,6 +12,8 @@ import java.util.concurrent.Semaphore;
 
 final class LibraryExperience {
     private static final int BINS = 96;
+    private static final int LOUDNESS_BINS = 512;
+    private static final int WAVEFORM_SAMPLE_RATE = 8000;
     private static final Semaphore DECODERS = new Semaphore(2);
     private static final Map<String, Map<String, Object>> WAVEFORMS =
             Collections.synchronizedMap(
@@ -82,7 +84,11 @@ final class LibraryExperience {
                                 != ((Number) row.get("bytes")).longValue())
                     throw new Missing("Track changed; rescan the edition");
                 double[] peaks = new double[BINS];
-                long samples = Math.max(1, ((Number) row.get("seconds")).longValue()) * 1000;
+                double[] energy = new double[LOUDNESS_BINS];
+                long[] counts = new long[LOUDNESS_BINS];
+                long samples =
+                        Math.max(1, ((Number) row.get("seconds")).longValue())
+                                * WAVEFORM_SAMPLE_RATE;
                 long index = 0;
                 Process process =
                         Audio.ffmpeg(
@@ -90,7 +96,7 @@ final class LibraryExperience {
                                 "-ac",
                                 "1",
                                 "-ar",
-                                "1000",
+                                Integer.toString(WAVEFORM_SAMPLE_RATE),
                                 "-c:a",
                                 "pcm_s16le",
                                 "-f",
@@ -102,9 +108,17 @@ final class LibraryExperience {
                     while ((size = input.readNBytes(buffer, 0, buffer.length)) > 0) {
                         var bytes = ByteBuffer.wrap(buffer, 0, size).order(ByteOrder.LITTLE_ENDIAN);
                         while (bytes.remaining() >= 2) {
-                            int bin = (int) Math.min(BINS - 1, index++ * BINS / samples);
-                            peaks[bin] =
-                                    Math.max(peaks[bin], Math.abs((int) bytes.getShort()) / 32768d);
+                            int bin = (int) Math.min(BINS - 1, index * BINS / samples);
+                            int detail =
+                                    (int)
+                                            Math.min(
+                                                    LOUDNESS_BINS - 1,
+                                                    index * LOUDNESS_BINS / samples);
+                            double sample = bytes.getShort() / 32768d;
+                            peaks[bin] = Math.max(peaks[bin], Math.abs(sample));
+                            energy[detail] += sample * sample;
+                            counts[detail]++;
+                            index++;
                         }
                     }
                     if (process.waitFor() != 0 || index == 0)
@@ -115,6 +129,21 @@ final class LibraryExperience {
                 double max = Math.max(1e-6, Arrays.stream(peaks).max().orElse(1));
                 result = new LinkedHashMap<>();
                 result.put("peak", Arrays.stream(peaks).map(peak -> peak / max).boxed().toList());
+                // RMS in dB retains quieter passages instead of letting a single transient
+                // define the envelope. Express levels relative to the loudest interval.
+                double loudest = 0;
+                for (int i = 0; i < LOUDNESS_BINS; i++) {
+                    energy[i] = counts[i] == 0 ? 0 : energy[i] / counts[i];
+                    loudest = Math.max(loudest, energy[i]);
+                }
+                double reference = Math.max(1e-12, loudest);
+                result.put(
+                        "loudness",
+                        Arrays.stream(energy)
+                                .map(value -> Math.max(-35, 10 * Math.log10(value / reference)))
+                                .map(level -> Math.pow((level + 35) / 35, 2.4))
+                                .boxed()
+                                .toList());
                 var probe =
                         new ProcessBuilder(
                                         "ffprobe",
