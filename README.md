@@ -340,6 +340,15 @@ Authenticated calls use `u`, `s`, and `t` (hex MD5 of password + salt), `u` and
   the API. Removing a root does not remove previously registered editions or
   listening history. Missing/unmounted roots are not interpreted as deliberate
   deletion.
+- **`sparrowPlayerSettings` v1:** `getSparrowSource` returns a persistent server
+  identifier and advertised local/remote endpoints. Administrators can replace
+  the advertised URLs using `setSparrowSource` (form POST); players can check
+  `getSparrowServerIdentity` before authenticating through another endpoint.
+  `getSparrowPlayerPreferences` returns server defaults overlaid with the
+  listener's explicit preferences. `setSparrowPlayerPreferences` patches
+  repeated `preference=name=value` form values. Administrators can target
+  another `username` or `defaults=true`. These settings are included in the
+  database backup; device-specific download choices and files remain local.
 - User management, radio stations, chat, and public audio shares use the
   standard endpoints. Share URLs return M3U playlists and scoped audio streams;
   set `SPARROW_PUBLIC_URL` when using a reverse proxy.

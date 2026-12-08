@@ -3662,6 +3662,84 @@ paths:
               - {$ref: '#/components/schemas/FormOptions'}
       responses:
         '200': {$ref: '#/components/responses/SparrowLibrarySettings'}
+  /rest/getSparrowServerIdentity:
+    get:
+      tags: [System]
+      operationId: getSparrowServerIdentity
+      summary: Read the persistent server identifier before authenticating on an alternate endpoint.
+      security: [{}]
+      parameters:
+      - {$ref: '#/components/parameters/Format'}
+      responses:
+        '200': {$ref: '#/components/responses/SparrowPlayerSettings'}
+  /rest/getSparrowSource:
+    get:
+      tags: [System]
+      operationId: getSparrowSource
+      summary: Read the server identity and advertised local and remote base URLs.
+      parameters:
+      - {$ref: '#/components/parameters/ClientVersion'}
+      - {$ref: '#/components/parameters/ClientName'}
+      - {$ref: '#/components/parameters/Format'}
+      responses:
+        '200': {$ref: '#/components/responses/SparrowPlayerSettings'}
+  /rest/setSparrowSource:
+    post:
+      tags: [System]
+      operationId: setSparrowSource
+      summary: Replace advertised endpoints (administrator only).
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              allOf:
+              - {$ref: '#/components/schemas/FormAuthentication'}
+              - {$ref: '#/components/schemas/FormOptions'}
+              - type: object
+                properties:
+                  local: {type: string, description: Local HTTP or HTTPS base URL; empty clears it.}
+                  remote: {type: string, description: Remote HTTPS base URL; empty clears it.}
+      responses:
+        '200': {$ref: '#/components/responses/SparrowPlayerSettings'}
+  /rest/getSparrowPlayerPreferences:
+    get:
+      tags: [System]
+      operationId: getSparrowPlayerPreferences
+      summary: Read effective account preferences; explicit values override server defaults.
+      parameters:
+      - {$ref: '#/components/parameters/ClientVersion'}
+      - {$ref: '#/components/parameters/ClientName'}
+      - {$ref: '#/components/parameters/Format'}
+      - {name: username, in: query, schema: {type: string}, description: Defaults to the authenticated listener; other users require admin.}
+      - {name: defaults, in: query, schema: {type: boolean}, description: Read server defaults instead (administrator only).}
+      responses:
+        '200': {$ref: '#/components/responses/SparrowPlayerSettings'}
+  /rest/setSparrowPlayerPreferences:
+    post:
+      tags: [System]
+      operationId: setSparrowPlayerPreferences
+      summary: Patch explicitly chosen account preferences or server defaults.
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              allOf:
+              - {$ref: '#/components/schemas/FormAuthentication'}
+              - {$ref: '#/components/schemas/FormOptions'}
+              - type: object
+                properties:
+                  username: {type: string, description: Other users require admin.}
+                  defaults: {type: boolean, description: Edit server defaults (administrator only).}
+                  preference:
+                    type: array
+                    description: Repeated name=value entries; unspecified preferences are preserved.
+                    items: {type: string}
+            encoding:
+              preference: {style: form, explode: true}
+      responses:
+        '200': {$ref: '#/components/responses/SparrowPlayerSettings'}
   /rest/setSparrowLibrarySettings:
     post:
       tags: [System]
@@ -7133,6 +7211,19 @@ components:
           schema: {$ref: '#/components/schemas/SparrowLibrarySettingsEnvelope'}
         application/javascript:
           schema: {type: string, description: JSONP callback wrapper.}
+    SparrowPlayerSettings:
+      description: Player settings, source settings or server identity response.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [subsonic-response]
+            properties:
+              subsonic-response: {$ref: '#/components/schemas/SparrowPlayerSettingsEnvelope'}
+        application/xml:
+          schema: {$ref: '#/components/schemas/SparrowPlayerSettingsEnvelope'}
+        application/javascript:
+          schema: {type: string}
     GetScanStatus:
       description: Subsonic response; check status even when HTTP status is 200.
       content:
@@ -9769,6 +9860,33 @@ components:
                   type: array
                   items: {type: string}
                 operatorManaged: {type: boolean}
+      - {$ref: '#/components/schemas/Failure'}
+      xml: {name: subsonic-response, namespace: 'http://subsonic.org/restapi'}
+    SparrowPlayerSettingsEnvelope:
+      oneOf:
+      - allOf:
+        - {$ref: '#/components/schemas/Success'}
+        - type: object
+          anyOf:
+          - required: [serverIdentity]
+          - required: [source]
+          - required: [preferences]
+          properties:
+            serverIdentity:
+              type: object
+              required: [id]
+              properties:
+                id: {type: string}
+            source:
+              type: object
+              required: [id, local, remote]
+              properties:
+                id: {type: string}
+                local: {type: string}
+                remote: {type: string}
+            preferences:
+              type: object
+              additionalProperties: {type: string}
       - {$ref: '#/components/schemas/Failure'}
       xml: {name: subsonic-response, namespace: 'http://subsonic.org/restapi'}
     GetScanStatusSuccess:

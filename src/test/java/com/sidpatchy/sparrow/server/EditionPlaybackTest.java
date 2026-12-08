@@ -782,6 +782,105 @@ class EditionPlaybackTest {
     }
 
     @Test
+    void alternateEndpointsAndPlayerPreferencesRespectAccountBoundaries() throws Exception {
+        String identity =
+                api("alice", "getSparrowServerIdentity", "").at("/serverIdentity/id").asText();
+        assertFalse(identity.isBlank());
+        assertEquals(identity, api("bob", "getSparrowSource", "").at("/source/id").asText());
+        assertEquals(
+                50,
+                settingsPost("bob", "setSparrowSource", "local=http%3A%2F%2F192.168.0.100")
+                        .at("/error/code")
+                        .asInt());
+        var source =
+                settingsPost(
+                        "alice",
+                        "setSparrowSource",
+                        "local=http%3A%2F%2F192.168.0.100%3A4040&remote=https%3A%2F%2Fmusic.example.com");
+        assertEquals(identity, source.at("/source/id").asText());
+        assertEquals("http://192.168.0.100:4040", source.at("/source/local").asText());
+        assertEquals(
+                10,
+                settingsPost("alice", "setSparrowSource", "local=ftp%3A%2F%2Fhost")
+                        .at("/error/code")
+                        .asInt());
+
+        assertEquals(
+                50,
+                settingsPost(
+                                "bob",
+                                "setSparrowPlayerPreferences",
+                                "defaults=true&preference=backgroundSaturation%3D30")
+                        .at("/error/code")
+                        .asInt());
+        settingsPost(
+                "alice",
+                "setSparrowPlayerPreferences",
+                "defaults=true&preference=backgroundSaturation%3D30&preference=remotePlaybackQuality%3Dopus%3A192");
+        assertEquals(
+                "30",
+                api("bob", "getSparrowPlayerPreferences", "")
+                        .at("/preferences/backgroundSaturation")
+                        .asText());
+        settingsPost("bob", "setSparrowPlayerPreferences", "preference=backgroundSaturation%3D85");
+        settingsPost(
+                "alice",
+                "setSparrowPlayerPreferences",
+                "defaults=true&preference=backgroundSaturation%3D60");
+        assertEquals(
+                "85",
+                api("bob", "getSparrowPlayerPreferences", "")
+                        .at("/preferences/backgroundSaturation")
+                        .asText());
+        assertEquals(
+                "60",
+                api("alice", "getSparrowPlayerPreferences", "")
+                        .at("/preferences/backgroundSaturation")
+                        .asText());
+        assertEquals(
+                "opus:192",
+                api("bob", "getSparrowPlayerPreferences", "")
+                        .at("/preferences/remotePlaybackQuality")
+                        .asText());
+        assertEquals(
+                50,
+                settingsPost(
+                                "bob",
+                                "setSparrowPlayerPreferences",
+                                "username=alice&preference=tabLabels%3Dtrue")
+                        .at("/error/code")
+                        .asInt());
+        var edited =
+                settingsPost(
+                        "alice",
+                        "setSparrowPlayerPreferences",
+                        "username=bob&preference=backgroundSaturation%3D55");
+        assertEquals("55", edited.at("/preferences/backgroundSaturation").asText());
+        assertEquals(
+                10,
+                settingsPost(
+                                "bob",
+                                "setSparrowPlayerPreferences",
+                                "preference=backgroundSaturation%3D101")
+                        .at("/error/code")
+                        .asInt());
+    }
+
+    private JsonNode settingsPost(String user, String method, String args) throws Exception {
+        var post = uri(user, method, args);
+        var response =
+                client.send(
+                        HttpRequest.newBuilder(URI.create(post.toString().split("\\?")[0]))
+                                .header("Content-Type", "application/x-www-form-urlencoded")
+                                .POST(HttpRequest.BodyPublishers.ofString(post.getRawQuery()))
+                                .build(),
+                        HttpResponse.BodyHandlers.ofString());
+        var body = Responses.JSON.readTree(response.body());
+        ApiContract.validate(method, "post", body);
+        return body.get("subsonic-response");
+    }
+
+    @Test
     void discoveryIsPublicButLibraryAndWritesRequireAuthentication() throws Exception {
         var discovery =
                 URI.create(

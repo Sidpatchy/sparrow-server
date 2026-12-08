@@ -167,6 +167,7 @@ final class Server {
                                 "sparrowStatistics",
                                 "sparrowExperience",
                                 "sparrowDownloadTranscoding",
+                                "sparrowPlayerSettings",
                                 "sparrowManagement",
                                 "sparrowWebSession"))
                     extensions.add(Map.of("name", name, "versions", List.of(1)));
@@ -174,6 +175,13 @@ final class Server {
                 if (accounts.oidc() != null)
                     extensions.add(Map.of("name", "sparrowOidc", "versions", List.of(1)));
                 Responses.send(ctx, format, Map.of("openSubsonicExtensions", extensions));
+                return;
+            }
+            if (method.equals("getSparrowServerIdentity")) {
+                Responses.send(
+                        ctx,
+                        format,
+                        Map.of("serverIdentity", Map.of("id", PlayerPreferences.identity(db))));
                 return;
             }
             if (List.of("createSparrowSession", "getSparrowSession", "deleteSparrowSession")
@@ -275,6 +283,21 @@ final class Server {
                         case "getScanStatus" -> scanner.status();
                         case "getSparrowLibraryOverview" ->
                                 db.read(c -> LibraryExperience.overview(c, user));
+                        case "getSparrowSource" -> PlayerPreferences.source(db);
+                        case "setSparrowSource" -> {
+                            accounts.requireRole(user, "admin");
+                            yield PlayerPreferences.setSource(db, ctx);
+                        }
+                        case "getSparrowPlayerPreferences", "setSparrowPlayerPreferences" -> {
+                            boolean defaults = "true".equals(param(ctx, "defaults"));
+                            String target = param(ctx, "username");
+                            if (target == null) target = user;
+                            if (defaults || !target.equals(user))
+                                accounts.requireRole(user, "admin");
+                            yield method.startsWith("set")
+                                    ? PlayerPreferences.setPreferences(db, ctx, target, defaults)
+                                    : PlayerPreferences.preferences(db, target, defaults);
+                        }
                         case "getSparrowRecentPlays" ->
                                 db.read(c ->
                                         LibraryExperience.recent(
