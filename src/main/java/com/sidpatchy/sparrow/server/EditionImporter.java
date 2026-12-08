@@ -129,12 +129,12 @@ final class EditionImporter {
         var art = CoverArt.find(folder, songs);
         var portrait = CoverArt.artist(folder);
         String albumArtist = albumArtist(resolved);
-        Path parent = folder.getParent();
-        if (portrait == null
-                && parent != null
-                && parent.getFileName() != null
-                && parent.getFileName().toString().equalsIgnoreCase(albumArtist))
-            portrait = CoverArt.artist(parent);
+        for (Path parent = folder.getParent();
+                portrait == null && parent != null && parent.getFileName() != null;
+                parent = parent.getParent()) {
+            if (parent.getFileName().toString().equalsIgnoreCase(albumArtist))
+                portrait = CoverArt.artist(parent);
+        }
         var artistArt = portrait;
         String report = evidence.toString();
         var releaseCredit = evidence.path("release").path("artist-credit");

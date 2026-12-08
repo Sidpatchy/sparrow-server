@@ -303,7 +303,7 @@ Authenticated calls use `u`, `s`, and `t` (hex MD5 of password + salt), `u` and
 - `getSparrowRecognition?id=EDITION_ID` exposes the saved provider evidence.
 - **`sparrowMetadata` v1:** Album results include known release-group types, original
   release dates, and actual artist portrait IDs. Scan `artist.jpg`, `artist.jpeg`
-  or `artist.png` in an edition folder or its matching artist parent folder.
+  or `artist.png` in an edition folder or a matching artist ancestor folder.
   Unknown release types are left unclassified. Rescan existing libraries to
   import these fields and source audio resolution.
   Administrators can use `getSparrowMetadata` and `setSparrowMetadata` to inspect

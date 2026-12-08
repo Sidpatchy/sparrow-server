@@ -883,7 +883,7 @@ class EditionPlaybackTest {
     @Test
     void catalogOverridesSurviveRescansAndWritebackRequiresExplicitPreview() throws Exception {
         Path artistFolder = Files.createDirectory(root.resolve("Aphrodite's Child"));
-        Path albumFolder = Files.createDirectory(artistFolder.resolve("666"));
+        Path albumFolder = Files.createDirectories(artistFolder.resolve("666/First pressing"));
         Path song = albumFolder.resolve("track.flac");
         tagged(song, 1, 1, "Original title");
         var file = AudioFileIO.read(song.toFile());
