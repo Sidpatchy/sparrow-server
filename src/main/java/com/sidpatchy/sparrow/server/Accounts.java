@@ -25,6 +25,7 @@ final class Accounts {
     private final Database database;
     private final SecretKeySpec key;
     private final OidcService oidc;
+    private final String setupCode;
     private final SecureRandom random = new SecureRandom();
     private static final Map<String, String> ROLES =
             Map.of(
@@ -94,10 +95,7 @@ final class Accounts {
         database.write(c -> {
             boolean fresh = rows(c, "SELECT username FROM account LIMIT 1").isEmpty();
             String admin = initial.keySet().stream().min(String::compareTo).orElse(null);
-            if (fresh && admin == null && config == null)
-                throw new IllegalArgumentException(
-                        "Set SPARROW_USERS for initial account creation");
-            if (fresh && admin == null && config.adminGroup().isBlank())
+            if (fresh && admin == null && config != null && config.adminGroup().isBlank())
                 throw new IllegalArgumentException(
                         "Configure SPARROW_OIDC_ADMIN_GROUP for OIDC-only bootstrap");
             for (var user : initial.entrySet()) {
@@ -130,6 +128,47 @@ final class Accounts {
                     (String) example.getFirst().get("username"),
                     (String) example.getFirst().get("secret"));
         oidc = config == null ? null : new OidcService(database, this, config);
+        if (oidc == null
+                && database.read(c -> rows(c, "SELECT username FROM account LIMIT 1").isEmpty())) {
+            byte[] code = new byte[24];
+            random.nextBytes(code);
+            setupCode = Base64.getUrlEncoder().withoutPadding().encodeToString(code);
+            System.out.println("Sparrow first-time setup code: " + setupCode);
+        } else setupCode = null;
+    }
+
+    boolean setupRequired() throws SQLException {
+        return setupCode != null
+                && database.read(c -> rows(c, "SELECT username FROM account LIMIT 1").isEmpty());
+    }
+
+    void setup(Context ctx) throws SQLException {
+        MetadataEditor.requirePost(ctx);
+        String code = required(ctx, "code");
+        String user = required(ctx, "username").trim();
+        String password = required(ctx, "password");
+        if (setupCode == null
+                || !MessageDigest.isEqual(
+                        setupCode.getBytes(StandardCharsets.UTF_8),
+                        code.getBytes(StandardCharsets.UTF_8)))
+            throw new ApiError(40, "Invalid or unavailable setup code");
+        if (user.isBlank()
+                || user.length() > 128
+                || password.length() < 8
+                || password.length() > 1024)
+            throw new ApiError(10, "Enter a username and a password of at least eight characters");
+        database.write(c -> {
+            if (!rows(c, "SELECT username FROM account LIMIT 1").isEmpty())
+                throw new ApiError(50, "Server setup is already complete");
+            update(
+                    c,
+                    "INSERT INTO account VALUES(?,?,?,1,1,1,1,1,1,0,1,?,1)",
+                    user,
+                    encrypt(user, password),
+                    "",
+                    Jukebox.enabled() ? 1 : 0);
+            return null;
+        });
     }
 
     OidcService oidc() {
@@ -339,7 +378,7 @@ final class Accounts {
                     rows(
                             c,
                             "SELECT username,credential FROM web_session WHERE token_hash=? AND"
-                                + " expires_at>?",
+                                    + " expires_at>?",
                             hash(token),
                             System.currentTimeMillis());
             if (!sessions.isEmpty()) {

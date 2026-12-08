@@ -3506,6 +3506,56 @@ paths:
       summary: Imported Plex track-type device activity buckets; bucket resolutions may overlap.
       responses:
         '200': {$ref: '#/components/responses/SparrowListeningChart'}
+  /rest/getSparrowSetup:
+    get:
+      tags: [System]
+      operationId: getSparrowSetup
+      summary: Check whether graphical first-time administrator setup is available.
+      security: []
+      responses:
+        '200':
+          description: OpenSubsonic response containing setup.required (boolean).
+  /rest/completeSparrowSetup:
+    post:
+      tags: [System]
+      operationId: completeSparrowSetup
+      summary: Create the first administrator using the server console setup code.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [code, username, password]
+              properties:
+                code: {type: string}
+                username: {type: string}
+                password: {type: string, minLength: 8}
+      responses:
+        '200':
+          description: OpenSubsonic response containing setup.required (false) on success.
+  /rest/uploadSparrowPlexImport:
+    post:
+      tags: [System]
+      operationId: uploadSparrowPlexImport
+      summary: Upload and privately stage a standalone Plex snapshot (administrator only, up to 8 GiB).
+      parameters:
+      - name: source
+        in: query
+        required: true
+        schema: {type: string}
+      - name: filename
+        in: query
+        required: true
+        schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: {type: string, format: binary}
+      responses:
+        '200': {$ref: '#/components/responses/SparrowPlexImport'}
   /rest/inspectSparrowPlexImport:
     post:
       tags: [System]

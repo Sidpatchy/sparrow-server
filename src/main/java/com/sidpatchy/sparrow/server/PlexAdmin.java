@@ -60,6 +60,7 @@ final class PlexAdmin implements AutoCloseable {
         if (!method.equals("getSparrowPlexImport")) MetadataEditor.requirePost(ctx);
         if (method.equals("inspectSparrowPlexImport"))
             return inspect(user, required(ctx, "path"), required(ctx, "source"));
+        if (method.equals("uploadSparrowPlexImport")) return upload(user, ctx);
         var session = sessions.get(required(ctx, "id"));
         if (session == null || !session.owner.equals(user))
             throw new Missing("Plex import session not found");
@@ -121,8 +122,7 @@ final class PlexAdmin implements AutoCloseable {
                         .longValue());
     }
 
-    private synchronized Map<String, ?> inspect(String user, String path, String source)
-            throws Exception {
+    private void reserve(String user) throws IOException {
         // Reclaim abandoned, finished sessions before allowing another staged copy.
         for (var s : List.copyOf(sessions.values()))
             if (s.owner.equals(user) && !Set.of("previewing", "importing").contains(s.state)) {
@@ -130,6 +130,51 @@ final class PlexAdmin implements AutoCloseable {
                 discard(s.archive);
             }
         if (sessions.size() >= 4) throw new ApiError(10, "Too many active Plex import sessions");
+    }
+
+    private synchronized Map<String, ?> upload(String user, Context ctx) throws Exception {
+        String source = required(ctx, "source");
+        String filename = required(ctx, "filename");
+        if (filename.length() > 255 || filename.contains("/") || filename.contains("\\"))
+            throw new ApiError(10, "Invalid snapshot filename");
+        if (!"application/octet-stream".equals(ctx.contentType()))
+            throw new ApiError(10, "Expected a standalone SQLite database");
+        long limit = 8L * 1024 * 1024 * 1024;
+        long length = ctx.req().getContentLengthLong();
+        if (length > limit || length == 0)
+            throw new ApiError(10, "Choose a snapshot no larger than 8 GiB");
+        reserve(user);
+        Path staged =
+                Files.createTempDirectory(db.keyPath().getParent(), "plex-stage-")
+                        .resolve("snapshot.sqlite");
+        try {
+            var digest = MessageDigest.getInstance("SHA-256");
+            long size = 0;
+            try (var in = new DigestInputStream(ctx.req().getInputStream(), digest);
+                    var out = Files.newOutputStream(staged)) {
+                byte[] buffer = new byte[1024 * 1024];
+                int count;
+                while ((count = in.read(buffer)) != -1) {
+                    size += count;
+                    if (size > limit) throw new ApiError(10, "Snapshot exceeds 8 GiB");
+                    out.write(buffer, 0, count);
+                }
+            }
+            if (size == 0 || (length >= 0 && size != length))
+                throw new ApiError(10, "Incomplete snapshot upload");
+            return inspectArchive(
+                    user,
+                    source,
+                    new Archive(staged, HexFormat.of().formatHex(digest.digest()), filename, size));
+        } catch (Exception e) {
+            discard(staged);
+            throw e;
+        }
+    }
+
+    private synchronized Map<String, ?> inspect(String user, String path, String source)
+            throws Exception {
+        reserve(user);
         Path original = Path.of(path).toRealPath();
         if (!Files.isRegularFile(original) || Files.size(original) == 0)
             throw new ApiError(10, "Select a standalone Plex SQLite snapshot on the server");
@@ -159,101 +204,106 @@ final class PlexAdmin implements AutoCloseable {
                             HexFormat.of().formatHex(digest.digest()),
                             original.getFileName().toString(),
                             size);
-            var inventory =
-                    new LinkedHashMap<String, Object>(PlexImport.inventory(db, staged, source));
-            try (var plex = PlexImport.openSnapshot(staged)) {
-                try {
-                    if (!one(plex, "PRAGMA quick_check").values().iterator().next().equals("ok"))
-                        throw new ApiError(10, "Plex database integrity check failed");
-                    inventory.put("integrity", "SQLite quick check passed");
-                } catch (SQLException e) {
-                    if (!Objects.toString(e.getMessage(), "").contains("tokenizer")
-                            && !Objects.toString(e.getMessage(), "").contains("collation")) throw e;
-                    inventory.put(
-                            "integrity",
-                            "Plex-specific tokenizer prevents full SQLite quick check; readable"
-                                    + " tables will be validated during preview.");
-                }
-                inventory.put(
-                        "libraries",
-                        rows(
-                                plex,
-                                """
-                                SELECT l.id,l.name,l.section_type AS "sectionType",
-                                (SELECT count(*) FROM metadata_items m WHERE m.library_section_id=l.id AND m.metadata_type=10) AS tracks,
-                                (SELECT count(*) FROM metadata_item_views v WHERE v.library_section_id=l.id AND v.metadata_type=10) AS plays
-                                FROM library_sections l WHERE section_type=8 ORDER BY l.name
-                                """));
-                inventory.put(
-                        "unassignedPlays",
-                        one(
-                                        plex,
-                                        "SELECT count(*) AS n FROM metadata_item_views WHERE"
-                                            + " metadata_type=10 AND library_section_id IS NULL")
-                                .get("n"));
-                if (PlexImport.table(plex, "section_locations"))
-                    inventory.put(
-                            "roots",
-                            rows(
-                                    plex,
-                                    "SELECT library_section_id AS \"libraryId\",root_path AS path"
-                                            + " FROM section_locations ORDER BY"
-                                            + " library_section_id,id"));
-                var tables = new ArrayList<Map<String, Object>>();
-                for (var row :
-                        rows(
-                                plex,
-                                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT"
-                                        + " LIKE 'sqlite_%' ORDER BY name")) {
-                    String name = (String) row.get("name");
-                    var item = new LinkedHashMap<String, Object>();
-                    item.put("table", name);
-                    item.put(
-                            "coverage",
-                            switch (name) {
-                                case "metadata_items" ->
-                                        "Music identities, release years, durations and playlist"
-                                                + " definitions; all original fields preserved";
-                                case "metadata_item_views" ->
-                                        "Track play events, account, GUID, names, date and release"
-                                                + " year; all original fields preserved";
-                                case "metadata_item_settings" ->
-                                        "Play counters, ratings, skips, resume offsets and"
-                                                + " timestamps; all original fields preserved";
-                                case "statistics_media" ->
-                                        "Track-type activity by device, time bucket, count and"
-                                                + " duration; all original fields preserved";
-                                case "metadata_item_accounts", "play_queue_generators" ->
-                                        "Playlist ownership, order and definitions; all originals"
-                                                + " preserved";
-                                case "media_items", "media_parts" ->
-                                        "Path and media matching; all originals preserved";
-                                case "accounts", "library_sections", "section_locations" ->
-                                        "Import selection and mapping; all originals preserved";
-                                default -> "Preserved in full snapshot; not yet interpreted";
-                            });
-                    try {
-                        item.put(
-                                "rows",
-                                one(
-                                                plex,
-                                                "SELECT count(*) AS n FROM \""
-                                                        + name.replace("\"", "\"\"")
-                                                        + "\"")
-                                        .get("n"));
-                    } catch (SQLException ignored) {
-                    }
-                    tables.add(item);
-                }
-                inventory.put("tables", tables);
-            }
-            var session = new Session(user, source, archive, inventory);
-            sessions.put(session.id, session);
-            return session.status();
+            return inspectArchive(user, source, archive);
         } catch (Exception e) {
             discard(staged);
             throw e;
         }
+    }
+
+    private Map<String, ?> inspectArchive(String user, String source, Archive archive)
+            throws Exception {
+        Path staged = archive.path();
+        var inventory = new LinkedHashMap<String, Object>(PlexImport.inventory(db, staged, source));
+        try (var plex = PlexImport.openSnapshot(staged)) {
+            try {
+                if (!one(plex, "PRAGMA quick_check").values().iterator().next().equals("ok"))
+                    throw new ApiError(10, "Plex database integrity check failed");
+                inventory.put("integrity", "SQLite quick check passed");
+            } catch (SQLException e) {
+                if (!Objects.toString(e.getMessage(), "").contains("tokenizer")
+                        && !Objects.toString(e.getMessage(), "").contains("collation")) throw e;
+                inventory.put(
+                        "integrity",
+                        "Plex-specific tokenizer prevents full SQLite quick check; readable"
+                                + " tables will be validated during preview.");
+            }
+            inventory.put(
+                    "libraries",
+                    rows(
+                            plex,
+                            """
+                            SELECT l.id,l.name,l.section_type AS "sectionType",
+                            (SELECT count(*) FROM metadata_items m WHERE m.library_section_id=l.id AND m.metadata_type=10) AS tracks,
+                            (SELECT count(*) FROM metadata_item_views v WHERE v.library_section_id=l.id AND v.metadata_type=10) AS plays
+                            FROM library_sections l WHERE section_type=8 ORDER BY l.name
+                            """));
+            inventory.put(
+                    "unassignedPlays",
+                    one(
+                                    plex,
+                                    "SELECT count(*) AS n FROM metadata_item_views WHERE"
+                                            + " metadata_type=10 AND library_section_id IS NULL")
+                            .get("n"));
+            if (PlexImport.table(plex, "section_locations"))
+                inventory.put(
+                        "roots",
+                        rows(
+                                plex,
+                                "SELECT library_section_id AS \"libraryId\",root_path AS path"
+                                        + " FROM section_locations ORDER BY"
+                                        + " library_section_id,id"));
+            var tables = new ArrayList<Map<String, Object>>();
+            for (var row :
+                    rows(
+                            plex,
+                            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT"
+                                    + " LIKE 'sqlite_%' ORDER BY name")) {
+                String name = (String) row.get("name");
+                var item = new LinkedHashMap<String, Object>();
+                item.put("table", name);
+                item.put(
+                        "coverage",
+                        switch (name) {
+                            case "metadata_items" ->
+                                    "Music identities, release years, durations and playlist"
+                                            + " definitions; all original fields preserved";
+                            case "metadata_item_views" ->
+                                    "Track play events, account, GUID, names, date and release"
+                                            + " year; all original fields preserved";
+                            case "metadata_item_settings" ->
+                                    "Play counters, ratings, skips, resume offsets and"
+                                            + " timestamps; all original fields preserved";
+                            case "statistics_media" ->
+                                    "Track-type activity by device, time bucket, count and"
+                                            + " duration; all original fields preserved";
+                            case "metadata_item_accounts", "play_queue_generators" ->
+                                    "Playlist ownership, order and definitions; all originals"
+                                            + " preserved";
+                            case "media_items", "media_parts" ->
+                                    "Path and media matching; all originals preserved";
+                            case "accounts", "library_sections", "section_locations" ->
+                                    "Import selection and mapping; all originals preserved";
+                            default -> "Preserved in full snapshot; not yet interpreted";
+                        });
+                try {
+                    item.put(
+                            "rows",
+                            one(
+                                            plex,
+                                            "SELECT count(*) AS n FROM \""
+                                                    + name.replace("\"", "\"\"")
+                                                    + "\"")
+                                    .get("n"));
+                } catch (SQLException ignored) {
+                }
+                tables.add(item);
+            }
+            inventory.put("tables", tables);
+        }
+        var session = new Session(user, source, archive, inventory);
+        sessions.put(session.id, session);
+        return session.status();
     }
 
     private void start(Session s, boolean preview) {

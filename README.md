@@ -33,6 +33,16 @@ persist in SQL. Later startups can omit `SPARROW_USERS`. Removing an environment
 entry does not disable the persisted account; use the `deleteUser` API to
 deactivate it. Deactivation retains all listening history.
 
+For graphical first-time setup, start a fresh server without `SPARROW_USERS` or
+OIDC configuration. Sparrow prints a one-time setup code in the server console.
+Open the web player or connect to the server from the Linux player, enter the
+code, and create the administrator. The setup screen is disabled once an account
+exists. The player opens Server administration so you can configure music folders,
+scan the library, and optionally import from Plex. In the Plex wizard, choose
+**Upload local database…** to upload a standalone snapshot (up to 8 GiB), or
+enter a server-side snapshot path. The same inventory, preview and confirmation
+process applies to either.
+
 Passwords must be recoverable for salted-token compatibility, so Sparrow encrypts
 them with AES-GCM. It creates a separate key alongside the SQLite database
 (`<database filename>.key`), or at `data/postgres.key` for PostgreSQL. Alternatively

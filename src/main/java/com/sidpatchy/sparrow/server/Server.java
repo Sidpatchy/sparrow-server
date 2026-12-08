@@ -175,6 +175,8 @@ final class Server {
                                 "sparrowEditions",
                                 "sparrowPlexArchive",
                                 "sparrowPlexImport",
+                                "sparrowPlexUpload",
+                                "sparrowSetup",
                                 "sonicSimilarity",
                                 "sparrowGuestDJ",
                                 "sparrowStatistics",
@@ -200,6 +202,14 @@ final class Server {
                         ctx,
                         format,
                         Map.of("serverIdentity", Map.of("id", PlayerPreferences.identity(db))));
+                return;
+            }
+            if (method.equals("getSparrowSetup") || method.equals("completeSparrowSetup")) {
+                ctx.header("Cache-Control", "no-store");
+                validateVersion(ctx);
+                if (method.equals("completeSparrowSetup")) accounts.setup(ctx);
+                Responses.send(
+                        ctx, format, Map.of("setup", Map.of("required", accounts.setupRequired())));
                 return;
             }
             if (List.of("createSparrowSession", "getSparrowSession", "deleteSparrowSession")
@@ -347,6 +357,7 @@ final class Server {
                             yield MetadataEditor.handle(db, ctx, method.startsWith("set"));
                         }
                         case "inspectSparrowPlexImport",
+                                "uploadSparrowPlexImport",
                                 "previewSparrowPlexImport",
                                 "commitSparrowPlexImport",
                                 "getSparrowPlexImport",
