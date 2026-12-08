@@ -101,8 +101,11 @@ public final class Main {
                 }
                 boolean dryRun = options.contains("--dry-run");
                 PlexImport.Mapping mapping =
-                        Responses.JSON.readerFor(PlexImport.Mapping.class)
-                                .with(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+                        Responses.JSON
+                                .readerFor(PlexImport.Mapping.class)
+                                .with(
+                                        com.fasterxml.jackson.core.JsonParser.Feature
+                                                .STRICT_DUPLICATE_DETECTION)
                                 .readValue(Path.of(args[2]).toFile());
                 var importer = new PlexImport(mapping);
                 var report =
@@ -141,6 +144,16 @@ public final class Main {
                                 command.equals("identify"));
                 System.out.println(id);
             }
+            case "enrich" -> {
+                if (args.length != 1
+                        && (args.length != 3
+                                || !java.util.List.of("artist", "edition").contains(args[1])))
+                    throw new IllegalArgumentException("enrich [artist|edition ID]");
+                new OnlineMetadata(db)
+                        .refresh(
+                                args.length == 3 ? args[1] : null,
+                                args.length == 3 ? args[2] : null);
+            }
             case "display-year" -> {
                 if (args.length != 3)
                     throw new IllegalArgumentException("display-year GROUP_ID YEAR|auto");
@@ -166,9 +179,10 @@ public final class Main {
             }
             default ->
                     throw new IllegalArgumentException(
-                            "Commands: serve, import, identify, relocate, display-year, backup,"
-                                + " verify, restore, plex-accounts, plex-import, plex-media,"
-                                + " oidc-link, api-key, revoke-api-key, revoke-oidc-credentials");
+                            "Commands: serve, import, identify, enrich, relocate, display-year,"
+                                + " backup, verify, restore, plex-accounts, plex-import,"
+                                + " plex-media, oidc-link, api-key, revoke-api-key,"
+                                + " revoke-oidc-credentials");
         }
     }
 }

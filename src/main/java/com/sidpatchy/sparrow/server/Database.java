@@ -36,6 +36,7 @@ final class Database {
             var v6 = script("schema-v6.sql");
             var v7 = script("schema-v7.sql");
             var v8 = script("schema-v8.sql");
+            var v9 = script("schema-v9.sql");
             write(connection -> {
                 int version = (int) one(connection, "PRAGMA user_version").get("user_version");
                 if (version == 0) {
@@ -100,6 +101,12 @@ final class Database {
                         migration.executeUpdate("PRAGMA user_version=8");
                     }
                 }
+                if (version < 9) {
+                    try (var migration = connection.createStatement()) {
+                        migration.executeUpdate(v9);
+                        migration.executeUpdate("PRAGMA user_version=9");
+                    }
+                }
                 return null;
             });
         }
@@ -123,6 +130,7 @@ final class Database {
         var v6 = script("schema-v6.sql");
         var v7 = script("schema-v7.sql");
         var v8 = script("schema-v8.sql");
+        var v9 = script("schema-v9.sql");
         write(c -> {
             try (var s = c.createStatement()) {
                 if (rows(
@@ -171,7 +179,12 @@ final class Database {
                 if (version == 7) {
                     s.executeUpdate(v8);
                     s.executeUpdate("UPDATE sparrow_schema SET version=8");
-                } else if (version != 8) throw new SQLException("Unsupported PostgreSQL schema");
+                    version = 8;
+                }
+                if (version == 8) {
+                    s.executeUpdate(v9);
+                    s.executeUpdate("UPDATE sparrow_schema SET version=9");
+                } else if (version != 9) throw new SQLException("Unsupported PostgreSQL schema");
             }
             return null;
         });
@@ -314,6 +327,7 @@ final class Database {
                                     "edition_art",
                                     "artist_art",
                                     "artist_art_override",
+                                    "artwork_option",
                                     "metadata_override",
                                     "track",
                                     "preference",
@@ -391,7 +405,7 @@ final class Database {
 
     private static void checkFormat(Connection connection) throws SQLException {
         if (!one(connection, "PRAGMA application_id").get("application_id").equals(APPLICATION_ID)
-                || !List.of(1, 2, 3, 4, 5, 6, 7, 8)
+                || !List.of(1, 2, 3, 4, 5, 6, 7, 8, 9)
                         .contains(one(connection, "PRAGMA user_version").get("user_version"))) {
             throw new SQLException("Not a supported Sparrow database");
         }

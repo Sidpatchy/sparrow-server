@@ -169,6 +169,7 @@ final class Server {
                                 "sparrowDownloadTranscoding",
                                 "sparrowPlayerSettings",
                                 "sparrowMetadata",
+                                "sparrowOnlineArtwork",
                                 "sparrowManagement",
                                 "sparrowWebSession"))
                     extensions.add(Map.of("name", name, "versions", List.of(1)));
@@ -237,10 +238,14 @@ final class Server {
                                         c,
                                         id.startsWith("artist:")
                                                 ? "SELECT mime,image FROM catalog_artist_art WHERE"
-                                                      + " artist_id=?"
-                                                : "SELECT mime,image FROM edition_art WHERE"
-                                                      + " edition_id=?",
-                                        id.startsWith("artist:") ? id.split(":", 3)[1] : id));
+                                                        + " artist_id=?"
+                                                : id.startsWith("option:")
+                                                        ? "SELECT mime,image FROM artwork_option"
+                                                              + " WHERE id=?"
+                                                        : "SELECT mime,image FROM"
+                                                              + " catalog_edition_art WHERE"
+                                                              + " edition_id=?",
+                                        id.contains(":") ? id.split(":", 3)[1] : id));
                 var art =
                         new CoverArt((String) row.get("mime"), (byte[]) row.get("image"))
                                 .thumbnail(integer(ctx, "size", 0, 0, 2048));
@@ -293,6 +298,18 @@ final class Server {
                         case "getSparrowMetadata", "setSparrowMetadata" -> {
                             accounts.requireRole(user, "admin");
                             yield MetadataEditor.handle(db, ctx, method.startsWith("set"));
+                        }
+                        case "refreshSparrowMetadata" -> {
+                            accounts.requireRole(user, "admin");
+                            MetadataEditor.requirePost(ctx);
+                            String scope = param(ctx, "scope");
+                            String id = param(ctx, "id");
+                            if (scope != null) {
+                                if (!List.of("artist", "edition").contains(scope) || id == null)
+                                    throw new ApiError(10, "Expected an artist or edition");
+                                db.read(c -> MetadataEditor.get(c, scope, id));
+                            } else if (id != null) throw new ApiError(10, "Missing metadata scope");
+                            yield scanner.enrich(scope, id);
                         }
                         case "getSparrowMetadataSettings", "setSparrowMetadataSettings" -> {
                             accounts.requireRole(user, "admin");

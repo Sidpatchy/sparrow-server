@@ -32,7 +32,22 @@ final class Recognition {
                 System.getenv("SPARROW_ACOUSTID_KEY"));
     }
 
-    private static String enc(String value) { return URLEncoder.encode(value, StandardCharsets.UTF_8); }
+    static String enc(String value) { return URLEncoder.encode(value, StandardCharsets.UTF_8); }
+
+    JsonNode musicbrainz(String path) throws IOException, InterruptedException {
+        for (int attempt = 0; ; attempt++) {
+            try {
+                return request(mb + path, null);
+            } catch (ProviderBusy e) {
+                if (attempt == 2) throw e;
+                Thread.sleep(3000L * (attempt + 1));
+            }
+        }
+    }
+
+    private static final class ProviderBusy extends IOException {
+        ProviderBusy(int status) { super("Metadata provider returned HTTP " + status); }
+    }
 
     private JsonNode request(String url, String body) throws IOException, InterruptedException {
         throttle();
@@ -44,6 +59,8 @@ final class Recognition {
         var response = HTTP.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream());
         try (var stream = response.body()) {
             if (response.statusCode() == 404) return Responses.JSON.createObjectNode();
+            if (response.statusCode() == 429 || response.statusCode() == 503)
+                throw new ProviderBusy(response.statusCode());
             if (response.statusCode() != 200) throw new IOException("Metadata provider returned HTTP " + response.statusCode());
             var json = Responses.JSON.readTree(stream);
             if (json == null || !json.isObject()) throw new IOException("Expected a JSON object from metadata provider");
@@ -153,12 +170,12 @@ final class Recognition {
         return evidence;
     }
 
-    private static String normalized(String text) {
+    static String normalized(String text) {
         return java.text.Normalizer.normalize(text,java.text.Normalizer.Form.NFKD)
                 .toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]","");
     }
 
-    private static String escaped(String value) { return value.replace("\\", "\\\\").replace("\"", "\\\""); }
+    static String escaped(String value) { return value.replace("\\", "\\\\").replace("\"", "\\\""); }
 
     private static void collectIds(Set<String> ids, JsonNode result) {
         for (var release : result.path("releases")) ids.add(release.path("id").asText());
@@ -222,7 +239,7 @@ final class Recognition {
         return fallback;
     }
 
-    private static String credit(JsonNode node, String fallback) {
+    static String credit(JsonNode node, String fallback) {
         var text = new StringBuilder();
         for (var part : node.path("artist-credit")) text.append(part.path("name").asText()).append(part.path("joinphrase").asText());
         return text.isEmpty() ? fallback : text.toString();

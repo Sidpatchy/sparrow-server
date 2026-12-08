@@ -103,6 +103,26 @@ final class LibraryScan {
         return status();
     }
 
+    synchronized Map<String, ?> enrich(String scope, String id) throws java.sql.SQLException {
+        if (!scanning.compareAndSet(false, true))
+            throw new Server.ApiError(10, "A library scan or metadata refresh is already running");
+        count.set(0);
+        failure = null;
+        worker =
+                Thread.startVirtualThread(() -> {
+                    try {
+                        new OnlineMetadata(db).refresh(scope, id);
+                    } catch (Exception e) {
+                        failure = "Online metadata refresh incomplete; see server log";
+                        org.slf4j.LoggerFactory.getLogger(LibraryScan.class)
+                                .warn("Online metadata refresh failed", e);
+                    } finally {
+                        scanning.set(false);
+                    }
+                });
+        return status();
+    }
+
     private void run() {
         try {
             var folders = new LinkedHashSet<Path>();
@@ -153,6 +173,15 @@ final class LibraryScan {
                     failure = "One or more album directories could not be scanned; see server log";
                     org.slf4j.LoggerFactory.getLogger(LibraryScan.class)
                             .warn("Scan failed for {}", folder, e);
+                }
+            }
+            if (!Boolean.parseBoolean(System.getenv("SPARROW_OFFLINE"))) {
+                try {
+                    new OnlineMetadata(db).refresh(null, null);
+                } catch (Exception e) {
+                    failure = "Online metadata refresh incomplete; see server log";
+                    org.slf4j.LoggerFactory.getLogger(LibraryScan.class)
+                            .warn("Online metadata refresh failed", e);
                 }
             }
         } catch (Exception e) {

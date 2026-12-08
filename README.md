@@ -315,6 +315,19 @@ Authenticated calls use `u`, `s`, and `t` (hex MD5 of password + salt), `u` and
   tag writes through `getSparrowTagPreview` and `writeSparrowTags`. The server
   validates the preview, verifies unchanged audio, and atomically replaces the
   individual file. Artist, release and edition edits remain catalog-only.
+ - **`sparrowOnlineArtwork` v1:** Online scans enrich missing release types from
+   MusicBrainz release-group IDs, or unique artist/title matches. Missing edition
+   artwork uses the Cover Art Archive (exact release first, then other releases
+   in its group), other local editions, or a corroborated digital tracklist match.
+   Artist images use linked Wikimedia/Wikidata, fanart.tv (optional
+   `SPARROW_FANART_KEY`), Spotify and Deezer artist sources. Images and their
+   source references are stored in the catalog; local art and manual choices take
+   precedence. `refreshSparrowMetadata` (POST, admin) starts a background refresh;
+   optional `scope=artist|edition` and `id` retrieve artwork alternatives for one
+   item. Check `getScanStatus` for completion and `getSparrowMetadata` for options.
+   Use `artworkOption` or `revertArtwork=true` in `setSparrowMetadata` to select
+   or reset a cached choice. `SPARROW_OFFLINE=true` prevents automatic enrichment;
+   explicit refreshes and the CLI `enrich [artist|edition ID]` request online data.
 - **`sparrowStatistics` v1:** `getSparrowYearInReview?year=2024` returns album,
   artist and track counts in the authenticated listener's UTC year;
   `getSparrowListeningStats` includes undated lifetime counts.

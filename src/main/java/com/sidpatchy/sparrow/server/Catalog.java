@@ -12,25 +12,25 @@ final class Catalog {
             SELECT * FROM (SELECT e.id,g.title AS name,a.name AS artist,a.id AS "artistId",e.label AS version,e.created,
                    coalesce(g.display_year,g.original_year,e.edition_year) AS year,
                    g.original_year AS "originalReleaseDate",e.edition_year AS "releaseDate",e.release_mbid AS "musicBrainzId",
-                   e.group_id,art.edition_id AS "coverArt",coalesce(t.n,0) AS "songCount",coalesce(t.duration,0) AS duration,
+                    e.group_id,art.cover_id AS "coverArt",coalesce(t.n,0) AS "songCount",coalesce(t.duration,0) AS duration,
                    g.release_types,
                    (SELECT 'artist:' || artist_id || ':' || revision FROM catalog_artist_art WHERE artist_id=a.id) AS "sparrowArtistCoverArt",
                    (SELECT min(genre) FROM catalog_track x WHERE x.edition_id=e.id AND x.available=1) AS genre
              FROM catalog_edition e JOIN catalog_group g ON g.id=e.group_id JOIN catalog_artist a ON a.id=g.artist_id
-            LEFT JOIN edition_art art ON art.edition_id=e.id
+             LEFT JOIN catalog_edition_art art ON art.edition_id=e.id
             LEFT JOIN (SELECT edition_id,count(*) AS n,sum(seconds) AS duration FROM track WHERE available=1
                        GROUP BY edition_id) t ON t.edition_id=e.id) albums
             """;
     private static final String SONGS =
             """
             SELECT t.id,t.title,t.artist,t.seconds AS duration,t.disc AS "discNumber",t.position AS track,
-                   t.bytes AS size,t.suffix,t.genre,e.id AS "albumId",e.id AS parent,g.title AS album,art.edition_id AS "coverArt",
+                   t.bytes AS size,t.suffix,t.genre,e.id AS "albumId",e.id AS parent,g.title AS album,art.cover_id AS "coverArt",
                     CASE WHEN lower(t.artist)=lower((SELECT a.name FROM catalog_artist a WHERE a.id=g.artist_id))
                        THEN g.artist_id END AS "artistId",t.recording_mbid AS "musicBrainzId",
                     coalesce(g.display_year,g.original_year,e.edition_year) AS year,
                     t.sampling_rate AS "samplingRate",t.bit_depth AS "bitDepth",t.bit_rate AS "bitRate"
              FROM catalog_track t JOIN catalog_edition e ON t.edition_id=e.id JOIN catalog_group g ON e.group_id=g.id
-            LEFT JOIN edition_art art ON art.edition_id=e.id
+             LEFT JOIN catalog_edition_art art ON art.edition_id=e.id
             """;
 
     static Map<String, Object> artists(Connection db) throws SQLException {

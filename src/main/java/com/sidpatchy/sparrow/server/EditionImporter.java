@@ -167,10 +167,13 @@ final class EditionImporter {
             if (releaseTypes != null)
                 update(
                         db,
-                        "UPDATE album_group SET release_types=? WHERE id=(SELECT group_id FROM"
-                                + " edition WHERE id=?)",
+                        "UPDATE album_group SET release_types=?,release_type_source=? WHERE"
+                            + " id=(SELECT group_id FROM edition WHERE id=?) AND (?=1 OR"
+                            + " release_type_source IS NULL OR release_type_source<>'musicbrainz')",
                         releaseTypes,
-                        edition);
+                        confirmed ? "musicbrainz" : "tags",
+                        edition,
+                        confirmed ? 1 : 0);
             if (artistArt != null)
                 update(
                         db,

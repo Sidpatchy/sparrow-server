@@ -77,11 +77,37 @@ final class MetadataEditor {
         if (scope.equals("artist")) {
             metadata.put(
                     "detectedPortrait",
-                    !rows(c, "SELECT artist_id FROM artist_art WHERE artist_id=?", id).isEmpty());
+                    !rows(
+                                    c,
+                                    "SELECT artist_id FROM artist_art WHERE artist_id=? UNION ALL"
+                                        + " SELECT entity_id FROM detected_online_art WHERE"
+                                        + " scope='artist' AND entity_id=?",
+                                    id,
+                                    id)
+                            .isEmpty());
             metadata.put(
                     "overridePortrait",
                     !rows(c, "SELECT artist_id FROM artist_art_override WHERE artist_id=?", id)
                             .isEmpty());
+        }
+        if (scope.equals("artist") || scope.equals("edition")) {
+            var options =
+                    rows(
+                            c,
+                            """
+                            SELECT id,label,source,'option:' || id AS "coverArt"
+                            FROM artwork_option WHERE scope=? AND entity_id=? ORDER BY priority,id
+                            """,
+                            scope,
+                            id);
+            metadata.put("artworkOptions", options);
+            var selected =
+                    rows(
+                            c,
+                            "SELECT id FROM selected_online_art WHERE scope=? AND entity_id=?",
+                            scope,
+                            id);
+            if (!selected.isEmpty()) metadata.put("selectedArtwork", selected.getFirst().get("id"));
         }
         return Map.of("metadata", metadata);
     }
@@ -115,11 +141,25 @@ final class MetadataEditor {
             throw new ApiError(10, "Unsupported metadata field");
         String portrait = param(ctx, "portrait");
         boolean revertPortrait = "true".equals(param(ctx, "revertPortrait"));
+        String artworkOption = param(ctx, "artworkOption");
+        boolean revertArtwork = "true".equals(param(ctx, "revertArtwork"));
+        if ((artworkOption != null || revertArtwork)
+                && !Set.of("artist", "edition").contains(scope))
+            throw new ApiError(10, "Artwork belongs to artists and editions");
         if ((portrait != null || revertPortrait) && !scope.equals("artist"))
             throw new ApiError(10, "Portraits belong to artists");
         CoverArt artwork = portrait == null ? null : decodePortrait(portrait);
         return db.write(c -> {
             get(c, scope, id);
+            if (artworkOption != null
+                    && rows(
+                                    c,
+                                    "SELECT id FROM artwork_option WHERE id=? AND scope=? AND"
+                                        + " entity_id=?",
+                                    artworkOption,
+                                    scope,
+                                    id)
+                            .isEmpty()) throw new ApiError(10, "Unknown artwork option");
             for (String field : reverts)
                 update(
                         c,
@@ -139,6 +179,26 @@ final class MetadataEditor {
                         entry.getKey(),
                         entry.getValue());
             if (revertPortrait) update(c, "DELETE FROM artist_art_override WHERE artist_id=?", id);
+            if (revertArtwork || revertPortrait || artwork != null)
+                update(
+                        c,
+                        "DELETE FROM metadata_override WHERE scope=? AND entity_id=? AND"
+                            + " field='artwork'",
+                        scope,
+                        id);
+            if (artworkOption != null) {
+                if (scope.equals("artist"))
+                    update(c, "DELETE FROM artist_art_override WHERE artist_id=?", id);
+                update(
+                        c,
+                        """
+                        INSERT INTO metadata_override(scope,entity_id,field,value) VALUES(?,?,'artwork',?)
+                        ON CONFLICT(scope,entity_id,field) DO UPDATE SET value=excluded.value
+                        """,
+                        scope,
+                        id,
+                        artworkOption);
+            }
             if (artwork != null)
                 update(
                         c,

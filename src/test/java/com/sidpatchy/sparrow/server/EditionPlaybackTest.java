@@ -1044,6 +1044,76 @@ class EditionPlaybackTest {
     }
 
     @Test
+    void onlineArtworkChoicesRemainAvailableAfterRescan() throws Exception {
+        Path folder = Files.createDirectory(root.resolve("artwork"));
+        tagged(folder.resolve("track.flac"), 1, 1, "Track");
+        String edition = EditionImporter.scan(db, folder, "Original");
+        var album = api("alice", "getAlbum", "id=" + edition).path("album");
+        String artist = album.path("artistId").asText();
+        var image = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(
+                new java.awt.image.BufferedImage(10, 10, java.awt.image.BufferedImage.TYPE_INT_RGB),
+                "png",
+                image);
+        db.write(c -> {
+            for (String option : java.util.List.of("exact", "alternative")) {
+                Database.update(
+                        c,
+                        "INSERT INTO artwork_option VALUES(?,?,?,?,?,?,?,?)",
+                        option,
+                        "edition",
+                        edition,
+                        option.equals("exact") ? 0 : 100,
+                        option,
+                        "source",
+                        "image/png",
+                        image.toByteArray());
+            }
+            return null;
+        });
+        assertEquals(
+                "edition:" + edition + ":exact",
+                api("alice", "getAlbum", "id=" + edition).at("/album/coverArt").asText());
+        assertEquals(
+                2,
+                api("alice", "getSparrowMetadata", "scope=edition&id=" + edition)
+                        .at("/metadata/artworkOptions")
+                        .size());
+        assertEquals(
+                10,
+                settingsPost(
+                                "alice",
+                                "setSparrowMetadata",
+                                "scope=artist&id=" + artist + "&artworkOption=alternative")
+                        .at("/error/code")
+                        .asInt());
+        assertEquals(
+                "alternative",
+                settingsPost(
+                                "alice",
+                                "setSparrowMetadata",
+                                "scope=edition&id=" + edition + "&artworkOption=alternative")
+                        .at("/metadata/selectedArtwork")
+                        .asText());
+        Files.write(folder.resolve("cover.png"), image.toByteArray());
+        EditionImporter.scan(db, folder, null);
+        assertEquals(
+                "edition:" + edition + ":alternative",
+                api("alice", "getAlbum", "id=" + edition).at("/album/coverArt").asText());
+        settingsPost(
+                "alice",
+                "setSparrowMetadata",
+                "scope=edition&id=" + edition + "&revertArtwork=true");
+        assertEquals(
+                edition, api("alice", "getAlbum", "id=" + edition).at("/album/coverArt").asText());
+        Files.delete(folder.resolve("cover.png"));
+        EditionImporter.scan(db, folder, null);
+        assertEquals(
+                "edition:" + edition + ":exact",
+                api("alice", "getAlbum", "id=" + edition).at("/album/coverArt").asText());
+    }
+
+    @Test
     void discoveryIsPublicButLibraryAndWritesRequireAuthentication() throws Exception {
         var discovery =
                 URI.create(

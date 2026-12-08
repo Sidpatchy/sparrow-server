@@ -3775,11 +3775,32 @@ paths:
                   revert: {type: array, items: {type: string}, description: Fields to reset to detected values.}
                   portrait: {type: string, description: Base64-encoded artist image.}
                   revertPortrait: {type: boolean}
+                  artworkOption: {type: string, description: Saved artwork option ID for this artist or edition.}
+                  revertArtwork: {type: boolean}
             encoding:
               field: {style: form, explode: true}
               revert: {style: form, explode: true}
       responses:
         '200': {$ref: '#/components/responses/SparrowMetadata'}
+  /rest/refreshSparrowMetadata:
+    post:
+      tags: [System]
+      operationId: refreshSparrowMetadata
+      summary: Start online metadata and artwork enrichment (administrator only), even in offline mode.
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              allOf:
+              - {$ref: '#/components/schemas/FormAuthentication'}
+              - {$ref: '#/components/schemas/FormOptions'}
+              - type: object
+                properties:
+                  scope: {type: string, enum: [artist, edition], description: Omit to refresh missing metadata across the library.}
+                  id: {type: string, description: Artist or edition ID when scope is supplied.}
+      responses:
+        '200': {$ref: '#/components/responses/GetScanStatus'}
   /rest/getSparrowMetadataSettings:
     get:
       tags: [System]
@@ -7349,6 +7370,17 @@ components:
                               override: {type: string}
                         detectedPortrait: {type: boolean}
                         overridePortrait: {type: boolean}
+                        selectedArtwork: {type: string}
+                        artworkOptions:
+                          type: array
+                          items:
+                            type: object
+                            required: [id, label, source, coverArt]
+                            properties:
+                              id: {type: string}
+                              label: {type: string}
+                              source: {type: string}
+                              coverArt: {type: string}
                     metadataSettings:
                       type: object
                       required: [writeback]
