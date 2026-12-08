@@ -301,6 +301,20 @@ Authenticated calls use `u`, `s`, and `t` (hex MD5 of password + salt), `u` and
   to make it the authenticated listener's default. Without an available preferred
   edition, resolution picks the earliest imported edition with available tracks.
 - `getSparrowRecognition?id=EDITION_ID` exposes the saved provider evidence.
+- **`sparrowMetadata` v1:** Album results include known release-group types, original
+  release dates, and actual artist portrait IDs. Scan `artist.jpg`, `artist.jpeg`
+  or `artist.png` in an edition folder or its matching artist parent folder.
+  Unknown release types are left unclassified. Rescan existing libraries to
+  import these fields and source audio resolution.
+  Administrators can use `getSparrowMetadata` and `setSparrowMetadata` to inspect
+  detected values, patch scoped overrides (`artist`, `release`, `edition`,
+  `track`), upload a portrait, or revert individual fields. Overrides are
+  separate from detected tags and recognition results and are included in backups.
+  Catalog edits never write files. File write-back is disabled by default;
+  `setSparrowMetadataSettings` can enable explicit single-track FLAC and MP3
+  tag writes through `getSparrowTagPreview` and `writeSparrowTags`. The server
+  validates the preview, verifies unchanged audio, and atomically replaces the
+  individual file. Artist, release and edition edits remain catalog-only.
 - **`sparrowStatistics` v1:** `getSparrowYearInReview?year=2024` returns album,
   artist and track counts in the authenticated listener's UTC year;
   `getSparrowListeningStats` includes undated lifetime counts.

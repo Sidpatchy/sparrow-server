@@ -168,6 +168,7 @@ final class Server {
                                 "sparrowExperience",
                                 "sparrowDownloadTranscoding",
                                 "sparrowPlayerSettings",
+                                "sparrowMetadata",
                                 "sparrowManagement",
                                 "sparrowWebSession"))
                     extensions.add(Map.of("name", name, "versions", List.of(1)));
@@ -229,12 +230,17 @@ final class Server {
                 return;
             }
             if (method.equals("getCoverArt")) {
+                String id = required(ctx, "id");
                 var row =
                         db.read(c ->
                                 one(
                                         c,
-                                        "SELECT mime,image FROM edition_art WHERE edition_id=?",
-                                        required(ctx, "id")));
+                                        id.startsWith("artist:")
+                                                ? "SELECT mime,image FROM catalog_artist_art WHERE"
+                                                      + " artist_id=?"
+                                                : "SELECT mime,image FROM edition_art WHERE"
+                                                      + " edition_id=?",
+                                        id.startsWith("artist:") ? id.split(":", 3)[1] : id));
                 var art =
                         new CoverArt((String) row.get("mime"), (byte[]) row.get("image"))
                                 .thumbnail(integer(ctx, "size", 0, 0, 2048));
@@ -284,6 +290,18 @@ final class Server {
                         case "getSparrowLibraryOverview" ->
                                 db.read(c -> LibraryExperience.overview(c, user));
                         case "getSparrowSource" -> PlayerPreferences.source(db);
+                        case "getSparrowMetadata", "setSparrowMetadata" -> {
+                            accounts.requireRole(user, "admin");
+                            yield MetadataEditor.handle(db, ctx, method.startsWith("set"));
+                        }
+                        case "getSparrowMetadataSettings", "setSparrowMetadataSettings" -> {
+                            accounts.requireRole(user, "admin");
+                            yield TagWriteback.settings(db, ctx, method.startsWith("set"));
+                        }
+                        case "getSparrowTagPreview", "writeSparrowTags" -> {
+                            accounts.requireRole(user, "admin");
+                            yield TagWriteback.handle(db, ctx, method.startsWith("write"), scanner);
+                        }
                         case "setSparrowSource" -> {
                             accounts.requireRole(user, "admin");
                             yield PlayerPreferences.setSource(db, ctx);
@@ -475,7 +493,7 @@ final class Server {
                                                         rows(
                                                                 c,
                                                                 "SELECT id,title AS name FROM"
-                                                                        + " album_group WHERE"
+                                                                        + " catalog_group WHERE"
                                                                         + " artist_id=? ORDER BY"
                                                                         + " title,id",
                                                                 required(ctx, "artistId")))));

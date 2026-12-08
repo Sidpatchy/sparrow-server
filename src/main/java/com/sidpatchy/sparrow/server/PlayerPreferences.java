@@ -23,7 +23,7 @@ final class PlayerPreferences {
             update(
                     c,
                     "INSERT INTO server_setting(name,value) VALUES('player.instance',?) ON"
-                        + " CONFLICT(name) DO NOTHING",
+                            + " CONFLICT(name) DO NOTHING",
                     UUID.randomUUID().toString());
             return (String)
                     one(c, "SELECT value FROM server_setting WHERE name='player.instance'")
@@ -56,7 +56,7 @@ final class PlayerPreferences {
                 update(
                         c,
                         "INSERT INTO server_setting(name,value) VALUES(?,?) ON CONFLICT(name) DO"
-                            + " UPDATE SET value=excluded.value",
+                                + " UPDATE SET value=excluded.value",
                         entry.getKey(),
                         entry.getValue());
             return null;
@@ -120,14 +120,14 @@ final class PlayerPreferences {
                     update(
                             c,
                             "INSERT INTO server_setting(name,value) VALUES(?,?) ON CONFLICT(name)"
-                                + " DO UPDATE SET value=excluded.value",
+                                    + " DO UPDATE SET value=excluded.value",
                             "player.pref." + entry.getKey(),
                             entry.getValue());
                 else
                     update(
                             c,
                             "INSERT INTO player_preference(username,name,value) VALUES(?,?,?) ON"
-                                + " CONFLICT(username,name) DO UPDATE SET value=excluded.value",
+                                    + " CONFLICT(username,name) DO UPDATE SET value=excluded.value",
                             username,
                             entry.getKey(),
                             entry.getValue());
@@ -139,7 +139,8 @@ final class PlayerPreferences {
     private static void validate(String name, String value) {
         boolean valid =
                 switch (name) {
-                    case "tabLabels", "coverMotion" -> Set.of("true", "false").contains(value);
+                    case "tabLabels", "coverMotion", "largeArtistCovers", "groupArtistReleases" ->
+                            Set.of("true", "false").contains(value);
                     case "backgroundSaturation" ->
                             value.matches("[0-9]{1,3}") && Integer.parseInt(value) <= 100;
                     case "localPlaybackQuality", "remotePlaybackQuality" ->

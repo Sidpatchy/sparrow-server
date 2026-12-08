@@ -21,9 +21,14 @@ final class CatalogSearch implements AutoCloseable {
 
     record Page(int offset, int count) {}
 
-    synchronized Map<String, ?> search(Connection db, String text, Map<String, Page> pages) throws SQLException {
+    synchronized Map<String, ?> search(Connection db, String text, Map<String, Page> pages)
+            throws SQLException {
         try {
-            long current = ((Number) Database.one(db, "SELECT revision FROM catalog_state").get("revision")).longValue();
+            long current =
+                    ((Number)
+                                    Database.one(db, "SELECT revision FROM catalog_state")
+                                            .get("revision"))
+                            .longValue();
             if (revision != current) rebuild(db, current);
             var terms = new BooleanQuery.Builder();
             int count = 0;
@@ -31,13 +36,19 @@ final class CatalogSearch implements AutoCloseable {
                 var term = stream.addAttribute(CharTermAttribute.class);
                 stream.reset();
                 while (stream.incrementToken() && count < 64) {
-                    terms.add(new PrefixQuery(new Term("text", term.toString())), BooleanClause.Occur.MUST);
+                    terms.add(
+                            new PrefixQuery(new Term("text", term.toString())),
+                            BooleanClause.Occur.MUST);
                     count++;
                 }
                 stream.end();
             }
             Query query = terms.build();
-            if (count == 0) query = text.isBlank() || text.equals("\"\"") ? MatchAllDocsQuery.INSTANCE : MatchNoDocsQuery.INSTANCE;
+            if (count == 0)
+                query =
+                        text.isBlank() || text.equals("\"\"")
+                                ? MatchAllDocsQuery.INSTANCE
+                                : MatchNoDocsQuery.INSTANCE;
             var searcher = new IndexSearcher(reader);
             var result = new LinkedHashMap<String, Object>();
             for (var page : pages.entrySet()) {
@@ -45,20 +56,27 @@ final class CatalogSearch implements AutoCloseable {
                 var matches = new ArrayList<Map<String, Object>>();
                 result.put(kind, matches);
                 int offset = page.getValue().offset();
-                int limit = (int) Math.min(reader.maxDoc(), (long) offset + page.getValue().count());
+                int limit =
+                        (int) Math.min(reader.maxDoc(), (long) offset + page.getValue().count());
                 if (limit <= offset) continue;
-                var filtered = new BooleanQuery.Builder().add(query, BooleanClause.Occur.MUST)
-                        .add(new TermQuery(new Term("kind", kind)), BooleanClause.Occur.FILTER).build();
+                var filtered =
+                        new BooleanQuery.Builder()
+                                .add(query, BooleanClause.Occur.MUST)
+                                .add(
+                                        new TermQuery(new Term("kind", kind)),
+                                        BooleanClause.Occur.FILTER)
+                                .build();
                 var hits = searcher.search(filtered, limit).scoreDocs;
                 var stored = reader.storedFields();
                 for (int i = offset; i < hits.length; i++) {
                     String id = stored.document(hits[i].doc).get("id");
-                    matches.add(switch (kind) {
-                        case "artist" -> Database.one(db, "SELECT id,name FROM artist WHERE id=?", id);
-                        case "album" -> Catalog.editions(db, "WHERE id=?", id).getFirst();
-                        case "song" -> Catalog.songs(db, "WHERE t.id=?", id).getFirst();
-                        default -> throw new IllegalArgumentException(kind);
-                    });
+                    matches.add(
+                            switch (kind) {
+                                case "artist" -> Catalog.artistSummary(db, id);
+                                case "album" -> Catalog.editions(db, "WHERE id=?", id).getFirst();
+                                case "song" -> Catalog.songs(db, "WHERE t.id=?", id).getFirst();
+                                default -> throw new IllegalArgumentException(kind);
+                            });
                 }
             }
             return Map.of("searchResult3", result);
@@ -71,17 +89,29 @@ final class CatalogSearch implements AutoCloseable {
         var next = new ByteBuffersDirectory();
         try {
             try (var writer = new IndexWriter(next, new IndexWriterConfig(analyzer))) {
-                add(db, writer, "artist", """
-                        SELECT a.id,a.name FROM artist a WHERE EXISTS(SELECT 1 FROM album_group g JOIN edition e ON e.group_id=g.id
+                add(
+                        db,
+                        writer,
+                        "artist",
+                        """
+                        SELECT a.id,a.name FROM catalog_artist a WHERE EXISTS(SELECT 1 FROM album_group g JOIN edition e ON e.group_id=g.id
                         JOIN track t ON t.edition_id=e.id WHERE t.available=1 AND g.artist_id=a.id) ORDER BY a.id
                         """);
-                add(db, writer, "album", """
-                        SELECT e.id,g.title || ' ' || a.name || ' ' || e.label FROM edition e JOIN album_group g ON e.group_id=g.id
-                        JOIN artist a ON a.id=g.artist_id WHERE EXISTS(SELECT 1 FROM track t WHERE t.edition_id=e.id AND t.available=1) ORDER BY e.id
+                add(
+                        db,
+                        writer,
+                        "album",
+                        """
+                        SELECT e.id,g.title || ' ' || a.name || ' ' || e.label FROM catalog_edition e JOIN catalog_group g ON e.group_id=g.id
+                        JOIN catalog_artist a ON a.id=g.artist_id WHERE EXISTS(SELECT 1 FROM track t WHERE t.edition_id=e.id AND t.available=1) ORDER BY e.id
                         """);
-                add(db, writer, "song", """
-                        SELECT t.id,t.title || ' ' || t.artist || ' ' || g.title FROM track t JOIN edition e ON e.id=t.edition_id
-                        JOIN album_group g ON g.id=e.group_id WHERE t.available=1 ORDER BY t.id
+                add(
+                        db,
+                        writer,
+                        "song",
+                        """
+                        SELECT t.id,t.title || ' ' || t.artist || ' ' || g.title FROM catalog_track t JOIN edition e ON e.id=t.edition_id
+                        JOIN catalog_group g ON g.id=e.group_id WHERE t.available=1 ORDER BY t.id
                         """);
             }
             var opened = DirectoryReader.open(next);
@@ -95,7 +125,8 @@ final class CatalogSearch implements AutoCloseable {
         }
     }
 
-    private void add(Connection db, IndexWriter writer, String kind, String sql) throws SQLException, IOException {
+    private void add(Connection db, IndexWriter writer, String kind, String sql)
+            throws SQLException, IOException {
         try (var statement = db.createStatement()) {
             statement.setFetchSize(500);
             try (var rows = statement.executeQuery(sql)) {
@@ -115,7 +146,8 @@ final class CatalogSearch implements AutoCloseable {
         if (directory != null) directory.close();
     }
 
-    @Override public synchronized void close() {
+    @Override
+    public synchronized void close() {
         try {
             closeIndex();
             analyzer.close();

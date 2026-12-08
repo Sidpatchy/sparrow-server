@@ -94,7 +94,7 @@ final class LibraryScan {
         return Map.of("scanStatus", result);
     }
 
-    Map<String, ?> start() throws java.sql.SQLException {
+    synchronized Map<String, ?> start() throws java.sql.SQLException {
         if (scanning.compareAndSet(false, true)) {
             count.set(0);
             failure = null;

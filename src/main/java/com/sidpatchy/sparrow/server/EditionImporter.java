@@ -41,7 +41,10 @@ final class EditionImporter {
             String releaseTrackId,
             int disc,
             int position,
-            int seconds) {}
+            int seconds,
+            Integer samplingRate,
+            Integer bitDepth,
+            Integer bitRate) {}
 
     static String scan(Database database, Path directory, String label) throws Exception {
         return scan(database, directory, label, null);
@@ -124,6 +127,15 @@ final class EditionImporter {
         var localMetadata = new HashMap<Path, Lyrics>();
         for (Song song : songs) localMetadata.put(song.path(), Lyrics.read(song.path()));
         var art = CoverArt.find(folder, songs);
+        var portrait = CoverArt.artist(folder);
+        String albumArtist = albumArtist(resolved);
+        Path parent = folder.getParent();
+        if (portrait == null
+                && parent != null
+                && parent.getFileName() != null
+                && parent.getFileName().toString().equalsIgnoreCase(albumArtist))
+            portrait = CoverArt.artist(parent);
+        var artistArt = portrait;
         String report = evidence.toString();
         var releaseCredit = evidence.path("release").path("artist-credit");
         boolean confirmed =
@@ -133,6 +145,9 @@ final class EditionImporter {
                                 .path("id")
                                 .asText()
                                 .equals(resolved.getFirst().releaseId());
+        String releaseTypes =
+                releaseTypes(
+                        songs, confirmed ? evidence.path("release").path("release-group") : null);
         return database.write(db -> {
             if (relocatedEdition != null) {
                 var old = one(db, "SELECT folder FROM edition WHERE id=?", relocatedEdition);
@@ -149,14 +164,33 @@ final class EditionImporter {
                         relocatedEdition);
             }
             String edition = saveEdition(db, folder, label, resolved, confirmed);
+            if (releaseTypes != null)
+                update(
+                        db,
+                        "UPDATE album_group SET release_types=? WHERE id=(SELECT group_id FROM"
+                                + " edition WHERE id=?)",
+                        releaseTypes,
+                        edition);
+            if (artistArt != null)
+                update(
+                        db,
+                        """
+                        INSERT INTO artist_art(artist_id,mime,image,revision)
+                        SELECT g.artist_id,?,?,? FROM edition e JOIN album_group g ON g.id=e.group_id WHERE e.id=?
+                        ON CONFLICT(artist_id) DO UPDATE SET mime=excluded.mime,image=excluded.image,revision=excluded.revision
+                        """,
+                        artistArt.mime(),
+                        artistArt.bytes(),
+                        artistArt.revision(),
+                        edition);
             if (confirmed
                     && releaseCredit.size() == 1
                     && releaseCredit.get(0).path("artist").path("id").isTextual())
                 update(
                         db,
                         "UPDATE artist SET musicbrainz_id=coalesce(musicbrainz_id,?) WHERE"
-                            + " id=(SELECT g.artist_id FROM edition e JOIN album_group g ON"
-                            + " g.id=e.group_id WHERE e.id=?)",
+                                + " id=(SELECT g.artist_id FROM edition e JOIN album_group g ON"
+                                + " g.id=e.group_id WHERE e.id=?)",
                         releaseCredit.get(0).path("artist").path("id").asText(),
                         edition);
             for (var item : localMetadata.entrySet()) {
@@ -164,7 +198,7 @@ final class EditionImporter {
                 update(
                         db,
                         "UPDATE track SET genre=?,lyrics=?,lyrics_synced=?,lyrics_layers=? WHERE"
-                            + " edition_id=? AND path=? AND available=1",
+                                + " edition_id=? AND path=? AND available=1",
                         tags.genre(),
                         tags.plain(),
                         tags.synced(),
@@ -176,7 +210,7 @@ final class EditionImporter {
                 update(
                         db,
                         "INSERT INTO edition_art VALUES(?,?,?) ON CONFLICT(edition_id) DO UPDATE"
-                            + " SET mime=excluded.mime,image=excluded.image",
+                                + " SET mime=excluded.mime,image=excluded.image",
                         edition,
                         art.mime(),
                         art.bytes());
@@ -198,6 +232,24 @@ final class EditionImporter {
         return name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
     }
 
+    private static String releaseTypes(
+            List<Song> songs, com.fasterxml.jackson.databind.JsonNode group) throws Exception {
+        var types = new LinkedHashSet<String>();
+        if (group != null) {
+            if (group.path("primary-type").isTextual())
+                types.add(group.path("primary-type").asText());
+            for (var type : group.path("secondary-types")) types.add(type.asText());
+        }
+        if (types.isEmpty() && !songs.isEmpty()) {
+            var tag = AudioFileIO.read(songs.getFirst().path().toFile()).getTag();
+            if (tag != null)
+                for (String value : tag.getAll(FieldKey.MUSICBRAINZ_RELEASE_TYPE))
+                    for (String type : value.split("[;,/]"))
+                        if (!type.isBlank()) types.add(type.strip());
+        }
+        return types.isEmpty() ? null : String.join(";", types);
+    }
+
     static boolean supported(Path path) {
         return FORMATS.contains(suffix(path));
     }
@@ -217,7 +269,7 @@ final class EditionImporter {
                         rows(
                                 c,
                                 "SELECT audio_hash,sonic_features FROM track WHERE sha256=? AND"
-                                    + " audio_hash IS NOT NULL LIMIT 1",
+                                        + " audio_hash IS NOT NULL LIMIT 1",
                                 hash));
         Audio audio =
                 cached.isEmpty()
@@ -246,7 +298,16 @@ final class EditionImporter {
                 text(tag, FieldKey.MUSICBRAINZ_RELEASE_TRACK_ID),
                 Objects.requireNonNullElse(number(text(tag, FieldKey.DISC_NO)), 1),
                 Objects.requireNonNullElse(number(text(tag, FieldKey.TRACK)), 0),
-                file.getAudioHeader().getTrackLength());
+                file.getAudioHeader().getTrackLength(),
+                positive(file.getAudioHeader().getSampleRateAsNumber()),
+                file.getAudioHeader().isLossless()
+                        ? positive(file.getAudioHeader().getBitsPerSample())
+                        : null,
+                positive((int) file.getAudioHeader().getBitRateAsNumber()));
+    }
+
+    private static Integer positive(int value) {
+        return value > 0 ? value : null;
     }
 
     private static Integer originalYear(Tag tag) {
@@ -286,6 +347,13 @@ final class EditionImporter {
         return values.isEmpty() ? null : values.getFirst();
     }
 
+    private static String albumArtist(List<Song> songs) {
+        String artist = shared(songs, Song::albumArtist, "album artist");
+        if (artist != null) return artist;
+        var credits = songs.stream().map(Song::artist).filter(Objects::nonNull).distinct().toList();
+        return credits.size() == 1 ? credits.getFirst() : "Unknown Album Artist";
+    }
+
     private static String saveEdition(
             Connection db, Path folder, String label, List<Song> songs, boolean confirmed)
             throws SQLException {
@@ -304,12 +372,7 @@ final class EditionImporter {
             update(db, "UPDATE track SET available=0 WHERE edition_id=?", id);
             return id;
         }
-        String artist = shared(songs, Song::albumArtist, "album artist");
-        if (artist == null) {
-            var artists =
-                    songs.stream().map(Song::artist).filter(Objects::nonNull).distinct().toList();
-            artist = artists.size() == 1 ? artists.getFirst() : "Unknown Album Artist";
-        }
+        String artist = albumArtist(songs);
         String album = shared(songs, Song::album, "album");
         String release = shared(songs, Song::releaseId, "release ID");
         String groupMbid = shared(songs, Song::groupId, "release group ID");
@@ -328,8 +391,8 @@ final class EditionImporter {
             update(
                     db,
                     "INSERT INTO"
-                        + " edition(id,group_id,folder,label,edition_year,release_mbid,created)"
-                        + " VALUES(?,?,?,?,?,?,?)",
+                            + " edition(id,group_id,folder,label,edition_year,release_mbid,created)"
+                            + " VALUES(?,?,?,?,?,?,?)",
                     edition,
                     group,
                     folder.toString(),
@@ -346,7 +409,7 @@ final class EditionImporter {
                     update(
                             db,
                             "INSERT INTO preference SELECT listener,?,edition_id FROM preference"
-                                + " WHERE group_id=? AND edition_id=? ON CONFLICT DO NOTHING",
+                                    + " WHERE group_id=? AND edition_id=? ON CONFLICT DO NOTHING",
                             group,
                             old.get("group_id"),
                             old.get("id"));
@@ -361,7 +424,7 @@ final class EditionImporter {
                 if (!groupMbid.equals(old.get("release_group_mbid"))) {
                     throw new IllegalArgumentException(
                             "This folder now contains a different release group; import it"
-                                + " separately");
+                                    + " separately");
                 }
             } else if (album != null && !album.equalsIgnoreCase((String) old.get("title"))) {
                 throw new IllegalArgumentException(
@@ -380,7 +443,7 @@ final class EditionImporter {
             update(
                     db,
                     "UPDATE edition SET label=coalesce(?,label), edition_year=?, release_mbid=?"
-                        + " WHERE id=?",
+                            + " WHERE id=?",
                     label,
                     year,
                     release,
@@ -413,7 +476,7 @@ final class EditionImporter {
             update(
                     db,
                     "UPDATE album_group SET release_group_mbid=coalesce(release_group_mbid,?),"
-                        + " original_year=coalesce(original_year,?) WHERE id=?",
+                            + " original_year=coalesce(original_year,?) WHERE id=?",
                     mbid,
                     year,
                     id);
@@ -431,7 +494,7 @@ final class EditionImporter {
         update(
                 db,
                 "INSERT INTO album_group(id,artist_id,title,original_year,release_group_mbid)"
-                    + " VALUES(?,?,?,?,?)",
+                        + " VALUES(?,?,?,?,?)",
                 id,
                 artistId,
                 title,
@@ -447,7 +510,7 @@ final class EditionImporter {
                 rows(
                         db,
                         "SELECT id,path,sha256,audio_hash FROM track WHERE edition_id=? ORDER BY"
-                            + " available DESC,id",
+                                + " available DESC,id",
                         edition);
         var byHash = previous.stream().collect(Collectors.groupingBy(row -> row.get("sha256")));
         var byAudio =
@@ -490,12 +553,13 @@ final class EditionImporter {
             update(
                     db,
                     """
-                    INSERT INTO track(id,edition_id,path,available,sha256,title,artist,disc,position,seconds,bytes,suffix,recording_mbid,release_track_mbid,audio_hash,sonic_features)
-                    VALUES(?,?,?,1,?,?,?,?,?,?,?,?,?,?,?,?)
+                    INSERT INTO track(id,edition_id,path,available,sha256,title,artist,disc,position,seconds,bytes,suffix,recording_mbid,release_track_mbid,audio_hash,sonic_features,sampling_rate,bit_depth,bit_rate)
+                    VALUES(?,?,?,1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                     ON CONFLICT(id) DO UPDATE SET path=excluded.path,available=1,sha256=excluded.sha256,
                        audio_hash=excluded.audio_hash,sonic_features=excluded.sonic_features,bytes=excluded.bytes,
                        title=excluded.title,artist=excluded.artist,disc=excluded.disc,position=excluded.position,
-                       seconds=excluded.seconds,suffix=excluded.suffix,
+                        seconds=excluded.seconds,suffix=excluded.suffix,sampling_rate=excluded.sampling_rate,
+                        bit_depth=excluded.bit_depth,bit_rate=excluded.bit_rate,
                        recording_mbid=coalesce(excluded.recording_mbid,track.recording_mbid),
                        release_track_mbid=coalesce(excluded.release_track_mbid,track.release_track_mbid)
                     """,
@@ -513,7 +577,10 @@ final class EditionImporter {
                     song.recordingId(),
                     song.releaseTrackId(),
                     song.audio().hash(),
-                    song.audio().features());
+                    song.audio().features(),
+                    song.samplingRate(),
+                    song.bitDepth(),
+                    song.bitRate());
         }
     }
 }

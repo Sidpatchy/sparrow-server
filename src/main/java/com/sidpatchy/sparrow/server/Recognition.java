@@ -210,7 +210,8 @@ final class Recognition {
                     matched ? year(g.path("first-release-date"), s.originalYear()) : s.originalYear(),
                     matched ? release.path("id").asText() : s.releaseId(), matched ? g.path("id").asText(s.groupId()) : evidence.path("albumGroupId").asText(s.groupId()),
                     t.path("recording").path("id").asText(recording), t.path("id").asText(s.releaseTrackId()),
-                    matched ? slots.get(i).disc() : s.disc(), t.path("position").asInt(s.position()), s.seconds()));
+                    matched ? slots.get(i).disc() : s.disc(), t.path("position").asInt(s.position()), s.seconds(),
+                    s.samplingRate(), s.bitDepth(), s.bitRate()));
         }
         return result;
     }

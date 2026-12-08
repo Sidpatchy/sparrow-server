@@ -881,6 +881,169 @@ class EditionPlaybackTest {
     }
 
     @Test
+    void catalogOverridesSurviveRescansAndWritebackRequiresExplicitPreview() throws Exception {
+        Path artistFolder = Files.createDirectory(root.resolve("Aphrodite's Child"));
+        Path albumFolder = Files.createDirectory(artistFolder.resolve("666"));
+        Path song = albumFolder.resolve("track.flac");
+        tagged(song, 1, 1, "Original title");
+        var file = AudioFileIO.read(song.toFile());
+        file.getTag().setField(FieldKey.MUSICBRAINZ_RELEASE_TYPE, "EP");
+        file.commit();
+        javax.imageio.ImageIO.write(
+                new java.awt.image.BufferedImage(10, 10, java.awt.image.BufferedImage.TYPE_INT_RGB),
+                "png",
+                artistFolder.resolve("artist.png").toFile());
+        byte[] original = Files.readAllBytes(song);
+        String edition = EditionImporter.scan(db, albumFolder, "First pressing");
+        var album = api("alice", "getAlbum", "id=" + edition).path("album");
+        String artist = album.path("artistId").asText();
+        String group = album.path("sparrowAlbumGroupId").asText();
+        String track = album.at("/song/0/id").asText();
+        assertEquals("EP", album.at("/releaseTypes/0").asText());
+        assertEquals(1972, album.at("/originalReleaseDate/year").asInt());
+        assertTrue(album.at("/song/0/samplingRate").asInt() > 0);
+        assertTrue(album.path("sparrowArtistCoverArt").asText().startsWith("artist:" + artist));
+        assertEquals(
+                album.path("sparrowArtistCoverArt").asText(),
+                api("alice", "getArtist", "id=" + artist).at("/artist/coverArt").asText());
+        String detectedArt = album.path("sparrowArtistCoverArt").asText();
+        var replacement =
+                new java.awt.image.BufferedImage(10, 10, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        replacement.setRGB(0, 0, 0xFFFFFF);
+        var image = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(replacement, "png", image);
+        String encoded =
+                java.net.URLEncoder.encode(
+                        Base64.getEncoder().encodeToString(image.toByteArray()),
+                        StandardCharsets.UTF_8);
+        assertTrue(
+                settingsPost(
+                                "alice",
+                                "setSparrowMetadata",
+                                "scope=artist&id=" + artist + "&portrait=" + encoded)
+                        .at("/metadata/overridePortrait")
+                        .asBoolean());
+        String manualArt =
+                api("alice", "getArtist", "id=" + artist).at("/artist/coverArt").asText();
+        assertNotEquals(detectedArt, manualArt);
+        assertEquals(
+                50,
+                settingsPost(
+                                "bob",
+                                "setSparrowMetadata",
+                                "scope=track&id=" + track + "&field=title%3DNo")
+                        .at("/error/code")
+                        .asInt());
+        assertEquals(
+                "ok",
+                settingsPost(
+                                "alice",
+                                "setSparrowMetadata",
+                                "scope=artist&id=" + artist + "&field=name%3DCorrected")
+                        .path("status")
+                        .asText());
+        assertEquals(
+                "ok",
+                settingsPost(
+                                "alice",
+                                "setSparrowMetadata",
+                                "scope=release&id=" + group + "&field=releaseTypes%3DAlbum")
+                        .path("status")
+                        .asText());
+        assertEquals(
+                "ok",
+                settingsPost(
+                                "alice",
+                                "setSparrowMetadata",
+                                "scope=edition&id=" + edition + "&field=label%3DRemaster")
+                        .path("status")
+                        .asText());
+        assertEquals(
+                "ok",
+                settingsPost(
+                                "alice",
+                                "setSparrowMetadata",
+                                "scope=track&id=" + track + "&field=title%3DCorrected%20title")
+                        .path("status")
+                        .asText());
+        assertArrayEquals(original, Files.readAllBytes(song));
+        EditionImporter.scan(db, albumFolder, null);
+        album = api("alice", "getAlbum", "id=" + edition).path("album");
+        assertEquals("Album", album.at("/releaseTypes/0").asText());
+        assertEquals("Corrected", album.path("artist").asText());
+        assertEquals("Remaster", album.path("version").asText());
+        assertEquals(track, album.at("/song/0/id").asText());
+        assertEquals("Corrected title", album.at("/song/0/title").asText());
+        assertEquals(manualArt, album.path("sparrowArtistCoverArt").asText());
+        assertFalse(
+                settingsPost(
+                                "alice",
+                                "setSparrowMetadata",
+                                "scope=artist&id=" + artist + "&revertPortrait=true")
+                        .at("/metadata/overridePortrait")
+                        .asBoolean());
+        assertEquals(
+                detectedArt,
+                api("alice", "getArtist", "id=" + artist).at("/artist/coverArt").asText());
+        var metadata =
+                api("alice", "getSparrowMetadata", "scope=track&id=" + track).path("metadata");
+        assertEquals("Original title", metadata.at("/fields/title/detected").asText());
+        assertEquals("Corrected title", metadata.at("/fields/title/override").asText());
+        assertFalse(
+                api("alice", "getSparrowMetadataSettings", "")
+                        .at("/metadataSettings/writeback")
+                        .asBoolean());
+        assertEquals(
+                50,
+                settingsPost("alice", "writeSparrowTags", "id=" + track + "&token=invalid")
+                        .at("/error/code")
+                        .asInt());
+        assertEquals(
+                50,
+                settingsPost("bob", "setSparrowMetadataSettings", "writeback=true")
+                        .at("/error/code")
+                        .asInt());
+        assertEquals(
+                "ok",
+                settingsPost("alice", "setSparrowMetadataSettings", "writeback=true")
+                        .path("status")
+                        .asText());
+        var preview = api("alice", "getSparrowTagPreview", "id=" + track).path("tagPreview");
+        assertEquals("Original title", preview.at("/before/title").asText());
+        assertArrayEquals(original, Files.readAllBytes(song));
+        assertEquals(
+                10,
+                settingsPost("alice", "writeSparrowTags", "id=" + track + "&token=invalid")
+                        .at("/error/code")
+                        .asInt());
+        assertEquals(
+                "ok",
+                settingsPost(
+                                "alice",
+                                "writeSparrowTags",
+                                "id=" + track + "&token=" + preview.path("token").asText())
+                        .path("status")
+                        .asText());
+        assertEquals(
+                "Corrected title",
+                AudioFileIO.read(song.toFile()).getTag().getFirst(FieldKey.TITLE));
+        EditionImporter.scan(db, albumFolder, null);
+        assertEquals(
+                track, api("alice", "getAlbum", "id=" + edition).at("/album/song/0/id").asText());
+        assertEquals(
+                "ok",
+                settingsPost(
+                                "alice",
+                                "setSparrowMetadata",
+                                "scope=release&id=" + group + "&revert=releaseTypes")
+                        .path("status")
+                        .asText());
+        assertEquals(
+                "EP",
+                api("alice", "getAlbum", "id=" + edition).at("/album/releaseTypes/0").asText());
+    }
+
+    @Test
     void discoveryIsPublicButLibraryAndWritesRequireAuthentication() throws Exception {
         var discovery =
                 URI.create(

@@ -35,6 +35,7 @@ final class Database {
             var v5 = script("schema-v5.sql");
             var v6 = script("schema-v6.sql");
             var v7 = script("schema-v7.sql");
+            var v8 = script("schema-v8.sql");
             write(connection -> {
                 int version = (int) one(connection, "PRAGMA user_version").get("user_version");
                 if (version == 0) {
@@ -93,6 +94,12 @@ final class Database {
                         migration.executeUpdate("PRAGMA user_version=7");
                     }
                 }
+                if (version < 8) {
+                    try (var migration = connection.createStatement()) {
+                        migration.executeUpdate(v8);
+                        migration.executeUpdate("PRAGMA user_version=8");
+                    }
+                }
                 return null;
             });
         }
@@ -115,6 +122,7 @@ final class Database {
         var v5 = script("schema-v5.sql");
         var v6 = script("schema-v6.sql");
         var v7 = script("schema-v7.sql");
+        var v8 = script("schema-v8.sql");
         write(c -> {
             try (var s = c.createStatement()) {
                 if (rows(
@@ -158,7 +166,12 @@ final class Database {
                 if (version == 6) {
                     s.executeUpdate(v7);
                     s.executeUpdate("UPDATE sparrow_schema SET version=7");
-                } else if (version != 7) throw new SQLException("Unsupported PostgreSQL schema");
+                    version = 7;
+                }
+                if (version == 7) {
+                    s.executeUpdate(v8);
+                    s.executeUpdate("UPDATE sparrow_schema SET version=8");
+                } else if (version != 8) throw new SQLException("Unsupported PostgreSQL schema");
             }
             return null;
         });
@@ -299,6 +312,9 @@ final class Database {
                                     "album_group",
                                     "edition",
                                     "edition_art",
+                                    "artist_art",
+                                    "artist_art_override",
+                                    "metadata_override",
                                     "track",
                                     "preference",
                                     "listen",
@@ -375,7 +391,7 @@ final class Database {
 
     private static void checkFormat(Connection connection) throws SQLException {
         if (!one(connection, "PRAGMA application_id").get("application_id").equals(APPLICATION_ID)
-                || !List.of(1, 2, 3, 4, 5, 6, 7)
+                || !List.of(1, 2, 3, 4, 5, 6, 7, 8)
                         .contains(one(connection, "PRAGMA user_version").get("user_version"))) {
             throw new SQLException("Not a supported Sparrow database");
         }

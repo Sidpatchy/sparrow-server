@@ -36,7 +36,7 @@ final class Browsing {
     }
 
     static Map<String, ?> musicDirectory(Connection c, String id) throws SQLException {
-        var artist = rows(c, "SELECT id,name FROM artist WHERE id=?", id);
+        var artist = rows(c, "SELECT id,name FROM catalog_artist WHERE id=?", id);
         if (!artist.isEmpty()) {
             var result = artist.getFirst();
             result.put(
@@ -45,7 +45,7 @@ final class Browsing {
                             Catalog.editions(
                                     c,
                                     "WHERE \"artistId\"=? AND \"songCount\">0 ORDER BY"
-                                        + " year,name,id",
+                                            + " year,name,id",
                                     id)));
             return Map.of("directory", result);
         }
@@ -72,7 +72,7 @@ final class Browsing {
                                 c,
                                 """
                                 SELECT genre AS value,count(*) AS "songCount",count(DISTINCT edition_id) AS "albumCount"
-                                FROM track WHERE available=1 AND genre IS NOT NULL AND genre<>'' GROUP BY genre ORDER BY lower(genre),genre
+                                 FROM catalog_track WHERE available=1 AND genre IS NOT NULL AND genre<>'' GROUP BY genre ORDER BY lower(genre),genre
                                 """)));
     }
 
@@ -105,9 +105,9 @@ final class Browsing {
                 ((Number)
                                 one(
                                                 c,
-                                                "SELECT count(*) AS n FROM track t JOIN edition e"
-                                                    + " ON e.id=t.edition_id JOIN album_group g ON"
-                                                    + " g.id=e.group_id "
+                                                "SELECT count(*) AS n FROM catalog_track t JOIN"
+                                                    + " edition e ON e.id=t.edition_id JOIN"
+                                                    + " catalog_group g ON g.id=e.group_id "
                                                         + where,
                                                 args.toArray())
                                         .get("n"))
@@ -180,7 +180,7 @@ final class Browsing {
                     one(
                             c,
                             "SELECT release_mbid FROM edition WHERE id=? OR id=(SELECT edition_id"
-                                + " FROM track WHERE id=?)",
+                                    + " FROM track WHERE id=?)",
                             id,
                             id);
             var result = new LinkedHashMap<String, Object>();
@@ -208,7 +208,7 @@ final class Browsing {
                             ? (String)
                                     one(
                                                     c,
-                                                    "SELECT id FROM artist WHERE"
+                                                    "SELECT id FROM catalog_artist WHERE"
                                                         + " lower(name)=lower(?) ORDER BY id LIMIT"
                                                         + " 1",
                                                     required(ctx, "artist"))

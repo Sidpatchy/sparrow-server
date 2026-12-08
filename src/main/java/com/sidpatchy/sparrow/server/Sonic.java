@@ -151,7 +151,7 @@ final class Sonic {
                         .toList();
         var result = new ArrayList<Map<String, Object>>();
         for (var artist : closest)
-            result.add(one(c, "SELECT id,name FROM artist WHERE id=?", artist.getKey()));
+            result.add(Catalog.artistSummary(c, artist.getKey()));
         return result;
     }
 }

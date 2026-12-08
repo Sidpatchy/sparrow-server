@@ -67,7 +67,7 @@ final class Annotations {
         var artists =
                 rows(
                         c,
-                        "SELECT a.id,a.name,s.starred FROM artist a JOIN annotation s ON"
+                        "SELECT a.id,a.name,s.starred FROM catalog_artist a JOIN annotation s ON"
                             + " s.item_id=a.id WHERE s.listener=? AND s.starred IS NOT NULL ORDER"
                             + " BY s.starred DESC",
                         user);

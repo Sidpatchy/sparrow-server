@@ -13,8 +13,10 @@ final class Catalog {
                    coalesce(g.display_year,g.original_year,e.edition_year) AS year,
                    g.original_year AS "originalReleaseDate",e.edition_year AS "releaseDate",e.release_mbid AS "musicBrainzId",
                    e.group_id,art.edition_id AS "coverArt",coalesce(t.n,0) AS "songCount",coalesce(t.duration,0) AS duration,
-                   (SELECT min(genre) FROM track x WHERE x.edition_id=e.id AND x.available=1) AS genre
-            FROM edition e JOIN album_group g ON g.id=e.group_id JOIN artist a ON a.id=g.artist_id
+                   g.release_types,
+                   (SELECT 'artist:' || artist_id || ':' || revision FROM catalog_artist_art WHERE artist_id=a.id) AS "sparrowArtistCoverArt",
+                   (SELECT min(genre) FROM catalog_track x WHERE x.edition_id=e.id AND x.available=1) AS genre
+             FROM catalog_edition e JOIN catalog_group g ON g.id=e.group_id JOIN catalog_artist a ON a.id=g.artist_id
             LEFT JOIN edition_art art ON art.edition_id=e.id
             LEFT JOIN (SELECT edition_id,count(*) AS n,sum(seconds) AS duration FROM track WHERE available=1
                        GROUP BY edition_id) t ON t.edition_id=e.id) albums
@@ -23,10 +25,11 @@ final class Catalog {
             """
             SELECT t.id,t.title,t.artist,t.seconds AS duration,t.disc AS "discNumber",t.position AS track,
                    t.bytes AS size,t.suffix,t.genre,e.id AS "albumId",e.id AS parent,g.title AS album,art.edition_id AS "coverArt",
-                   CASE WHEN lower(t.artist)=lower((SELECT a.name FROM artist a WHERE a.id=g.artist_id))
+                    CASE WHEN lower(t.artist)=lower((SELECT a.name FROM catalog_artist a WHERE a.id=g.artist_id))
                        THEN g.artist_id END AS "artistId",t.recording_mbid AS "musicBrainzId",
-                   coalesce(g.display_year,g.original_year,e.edition_year) AS year
-            FROM track t JOIN edition e ON t.edition_id=e.id JOIN album_group g ON e.group_id=g.id
+                    coalesce(g.display_year,g.original_year,e.edition_year) AS year,
+                    t.sampling_rate AS "samplingRate",t.bit_depth AS "bitDepth",t.bit_rate AS "bitRate"
+             FROM catalog_track t JOIN catalog_edition e ON t.edition_id=e.id JOIN catalog_group g ON e.group_id=g.id
             LEFT JOIN edition_art art ON art.edition_id=e.id
             """;
 
@@ -36,13 +39,10 @@ final class Catalog {
                         db,
                         """
                         SELECT a.id,a.name,
-                          (SELECT art.edition_id FROM edition_art art JOIN edition e ON e.id=art.edition_id
-                           JOIN album_group g ON g.id=e.group_id WHERE g.artist_id=a.id
-                           AND EXISTS(SELECT 1 FROM track t WHERE t.edition_id=e.id AND t.available=1)
-                           ORDER BY g.title,e.id LIMIT 1) AS "coverArt",
-                          (SELECT min(t.genre) FROM track t JOIN edition e ON t.edition_id=e.id
+                          (SELECT 'artist:' || artist_id || ':' || revision FROM catalog_artist_art WHERE artist_id=a.id) AS "coverArt",
+                           (SELECT min(t.genre) FROM catalog_track t JOIN edition e ON t.edition_id=e.id
                            JOIN album_group g ON e.group_id=g.id WHERE g.artist_id=a.id AND t.available=1) AS genre
-                        FROM artist a WHERE EXISTS(SELECT 1 FROM album_group g
+                         FROM catalog_artist a WHERE EXISTS(SELECT 1 FROM album_group g
                         JOIN edition e ON e.group_id=g.id JOIN track t ON t.edition_id=e.id AND t.available=1 WHERE g.artist_id=a.id)
                         ORDER BY lower(a.name),a.id
                         """);
@@ -63,7 +63,7 @@ final class Catalog {
     }
 
     static Map<String, Object> artist(Connection db, String id) throws SQLException {
-        var artist = one(db, "SELECT id,name FROM artist WHERE id=?", id);
+        var artist = artistSummary(db, id);
         var albums =
                 editions(
                         db,
@@ -74,11 +74,24 @@ final class Catalog {
         return artist;
     }
 
+    static Map<String, Object> artistSummary(Connection db, String id) throws SQLException {
+        return one(
+                db,
+                """
+                SELECT a.id,a.name,(SELECT 'artist:' || artist_id || ':' || revision FROM catalog_artist_art WHERE artist_id=a.id) AS "coverArt"
+                FROM catalog_artist a WHERE a.id=?
+                """,
+                id);
+    }
+
     static List<Map<String, Object>> editions(Connection db, String clause, Object... args)
             throws SQLException {
         var editions = rows(db, EDITIONS + clause, args);
         for (var edition : editions) {
             edition.put("sparrowAlbumGroupId", edition.remove("group_id"));
+            Object types = edition.remove("release_types");
+            if (types instanceof String value && !value.isBlank())
+                edition.put("releaseTypes", List.of(value.split(";")));
             for (String date : List.of("releaseDate", "originalReleaseDate")) {
                 var year = edition.get(date);
                 edition.put(date, year == null ? Map.of() : Map.of("year", year));
@@ -127,7 +140,7 @@ final class Catalog {
         var group =
                 one(
                         db,
-                        "SELECT id,title AS name,artist_id AS \"artistId\" FROM album_group WHERE"
+                        "SELECT id,title AS name,artist_id AS \"artistId\" FROM catalog_group WHERE"
                                 + " id=?",
                         groupId);
         var options = editions(db, "WHERE group_id=? ORDER BY created,id", groupId);
@@ -178,7 +191,7 @@ final class Catalog {
                 """
                 INSERT INTO listen(id,listener,played_at,group_id,edition_id,track_id,sha256,album,version,artist,title)
                 SELECT ?,?,?,g.id,e.id,t.id,t.sha256,g.title,e.label,t.artist,t.title
-                FROM track t JOIN edition e ON e.id=t.edition_id JOIN album_group g ON g.id=e.group_id
+                 FROM catalog_track t JOIN catalog_edition e ON e.id=t.edition_id JOIN catalog_group g ON g.id=e.group_id
                 WHERE t.id=? ON CONFLICT(listener,track_id,played_at) DO NOTHING
                 """,
                 UUID.randomUUID().toString(),

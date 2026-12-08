@@ -3740,6 +3740,101 @@ paths:
               preference: {style: form, explode: true}
       responses:
         '200': {$ref: '#/components/responses/SparrowPlayerSettings'}
+  /rest/getSparrowMetadata:
+    get:
+      tags: [System]
+      operationId: getSparrowMetadata
+      summary: Read detected and overridden catalog metadata (administrator only).
+      parameters:
+      - {$ref: '#/components/parameters/ClientVersion'}
+      - {$ref: '#/components/parameters/ClientName'}
+      - {$ref: '#/components/parameters/Format'}
+      - {name: id, in: query, required: true, schema: {type: string}}
+      - {name: scope, in: query, required: true, schema: {type: string, enum: [artist, release, edition, track]}}
+      responses:
+        '200': {$ref: '#/components/responses/SparrowMetadata'}
+  /rest/setSparrowMetadata:
+    post:
+      tags: [System]
+      operationId: setSparrowMetadata
+      summary: Patch catalog overrides without writing music files (administrator only).
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              allOf:
+              - {$ref: '#/components/schemas/FormAuthentication'}
+              - {$ref: '#/components/schemas/FormOptions'}
+              - type: object
+                required: [scope, id]
+                properties:
+                  scope: {type: string, enum: [artist, release, edition, track]}
+                  id: {type: string}
+                  field: {type: array, items: {type: string}, description: Repeated field=value entries.}
+                  revert: {type: array, items: {type: string}, description: Fields to reset to detected values.}
+                  portrait: {type: string, description: Base64-encoded artist image.}
+                  revertPortrait: {type: boolean}
+            encoding:
+              field: {style: form, explode: true}
+              revert: {style: form, explode: true}
+      responses:
+        '200': {$ref: '#/components/responses/SparrowMetadata'}
+  /rest/getSparrowMetadataSettings:
+    get:
+      tags: [System]
+      operationId: getSparrowMetadataSettings
+      summary: Read the server tag write-back setting (administrator only).
+      responses:
+        '200': {$ref: '#/components/responses/SparrowMetadata'}
+  /rest/setSparrowMetadataSettings:
+    post:
+      tags: [System]
+      operationId: setSparrowMetadataSettings
+      summary: Enable or disable explicit tag write-back (administrator only).
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              allOf:
+              - {$ref: '#/components/schemas/FormAuthentication'}
+              - {$ref: '#/components/schemas/FormOptions'}
+              - type: object
+                required: [writeback]
+                properties:
+                  writeback: {type: boolean}
+      responses:
+        '200': {$ref: '#/components/responses/SparrowMetadata'}
+  /rest/getSparrowTagPreview:
+    get:
+      tags: [System]
+      operationId: getSparrowTagPreview
+      summary: Preview saved track overrides to be written to an indexed FLAC or MP3 file (administrator only).
+      parameters:
+      - {name: id, in: query, required: true, schema: {type: string}}
+      responses:
+        '200': {$ref: '#/components/responses/SparrowMetadata'}
+  /rest/writeSparrowTags:
+    post:
+      tags: [System]
+      operationId: writeSparrowTags
+      summary: Explicitly write track overrides to a file after a matching preview (administrator only).
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              allOf:
+              - {$ref: '#/components/schemas/FormAuthentication'}
+              - {$ref: '#/components/schemas/FormOptions'}
+              - type: object
+                required: [id, token]
+                properties:
+                  id: {type: string}
+                  token: {type: string, description: Token returned by getSparrowTagPreview.}
+      responses:
+        '200': {$ref: '#/components/responses/SparrowMetadata'}
   /rest/setSparrowLibrarySettings:
     post:
       tags: [System]
@@ -7224,6 +7319,53 @@ components:
           schema: {$ref: '#/components/schemas/SparrowPlayerSettingsEnvelope'}
         application/javascript:
           schema: {type: string}
+    SparrowMetadata:
+      description: Catalog metadata, settings, preview or write-back response.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [subsonic-response]
+            properties:
+              subsonic-response:
+                allOf:
+                - oneOf:
+                  - {$ref: '#/components/schemas/Success'}
+                  - {$ref: '#/components/schemas/Failure'}
+                - type: object
+                  properties:
+                    metadata:
+                      type: object
+                      required: [scope, id, fields]
+                      properties:
+                        scope: {type: string, enum: [artist, release, edition, track]}
+                        id: {type: string}
+                        fields:
+                          type: object
+                          additionalProperties:
+                            type: object
+                            properties:
+                              detected: {type: string}
+                              override: {type: string}
+                        detectedPortrait: {type: boolean}
+                        overridePortrait: {type: boolean}
+                    metadataSettings:
+                      type: object
+                      required: [writeback]
+                      properties:
+                        writeback: {type: boolean}
+                    tagPreview:
+                      type: object
+                      required: [path, fields, before, token]
+                      properties:
+                        path: {type: string}
+                        token: {type: string}
+                        fields: {type: object, additionalProperties: {type: string}}
+                        before: {type: object, additionalProperties: {type: string}}
+        application/xml:
+          schema: {type: object}
+        application/javascript:
+          schema: {type: string}
     GetScanStatus:
       description: Subsonic response; check status even when HTTP status is 200.
       content:
@@ -7809,6 +7951,13 @@ components:
           xml: {attribute: true}
         originalReleaseDate: {$ref: '#/components/schemas/ReleaseDate'}
         releaseDate: {$ref: '#/components/schemas/ReleaseDate'}
+        releaseTypes:
+          type: array
+          items: {type: string}
+          description: Detected or overridden release group types.
+        sparrowArtistCoverArt:
+          type: string
+          description: Artist portrait ID, when available.
         musicBrainzId:
           type: string
           description: MusicBrainz release ID or empty string.
@@ -7892,6 +8041,9 @@ components:
           format: int64
           description: Source audio file size in bytes.
           xml: {attribute: true}
+        samplingRate: {type: integer, minimum: 1, description: Source sample rate in Hz.}
+        bitDepth: {type: integer, minimum: 1, description: Source bit depth where meaningful.}
+        bitRate: {type: integer, minimum: 1, description: Source bitrate in kbps.}
         suffix:
           type: string
           xml: {attribute: true}
