@@ -25,6 +25,7 @@ final class Server {
     private final Jukebox jukebox;
     private final Podcasts podcasts;
     private final CatalogSearch search = new CatalogSearch();
+    private final PlexAdmin plexAdmin;
 
     Server(Database db, Map<String, String> users) throws Exception {
         this(db, users, OidcConfig.configured(System.getenv()));
@@ -32,6 +33,7 @@ final class Server {
 
     Server(Database db, Map<String, String> users, OidcConfig oidc) throws Exception {
         this.db = db;
+        this.plexAdmin = new PlexAdmin(db);
         this.accounts = new Accounts(db, users, oidc);
         this.scanner = new LibraryScan(db);
         this.podcasts = new Podcasts(db);
@@ -41,6 +43,14 @@ final class Server {
     }
 
     Javalin start(String host, int port) {
+        Thread waveformBackfill =
+                Thread.startVirtualThread(() -> {
+                    try {
+                        Waveforms.backfill(db, null);
+                    } catch (SQLException e) {
+                        LoggerFactory.getLogger(Server.class).warn("Waveform backfill failed", e);
+                    }
+                });
         return Javalin.create(
                         config -> {
                             String playerDirectory = System.getenv("SPARROW_PLAYER_DIR");
@@ -53,6 +63,8 @@ final class Server {
                                 });
                             }
                             config.events.serverStopped(search::close);
+                            config.events.serverStopped(plexAdmin::close);
+                            config.events.serverStopped(waveformBackfill::interrupt);
                             config.events.serverStopped(downloadEncodes::close);
                             config.events.serverStopped(scanner::stop);
                             config.events.serverStopped(hls::close);
@@ -162,10 +174,13 @@ final class Server {
                                 "topSongsByArtistId",
                                 "sparrowEditions",
                                 "sparrowPlexArchive",
+                                "sparrowPlexImport",
                                 "sonicSimilarity",
                                 "sparrowGuestDJ",
                                 "sparrowStatistics",
+                                "sparrowListeningCharts",
                                 "sparrowExperience",
+                                "sparrowWaveforms",
                                 "sparrowDownloadTranscoding",
                                 "sparrowPlayerSettings",
                                 "sparrowMetadata",
@@ -295,10 +310,49 @@ final class Server {
                         case "getScanStatus" -> scanner.status();
                         case "getSparrowLibraryOverview" ->
                                 db.read(c -> LibraryExperience.overview(c, user));
+                        case "getSparrowListeningChart" ->
+                                db.read(c ->
+                                        ListeningCharts.chart(
+                                                c,
+                                                user,
+                                                required(ctx, "kind"),
+                                                Objects.requireNonNullElse(
+                                                        param(ctx, "period"), "all"),
+                                                param(ctx, "releaseFrom") == null
+                                                        ? null
+                                                        : integer(
+                                                                ctx, "releaseFrom", null, 1, 9999),
+                                                param(ctx, "releaseTo") == null
+                                                        ? null
+                                                        : integer(ctx, "releaseTo", null, 1, 9999),
+                                                integer(ctx, "size", 100, 1, 500)));
+                        case "getSparrowListeningActivity" ->
+                                db.read(c ->
+                                        Map.of(
+                                                "listeningActivity",
+                                                Map.of(
+                                                        "buckets",
+                                                        rows(
+                                                                c,
+                                                                "SELECT source,device_id AS"
+                                                                    + " \"deviceId\",timespan,at,play_count"
+                                                                    + " AS plays,duration FROM"
+                                                                    + " plex_activity WHERE"
+                                                                    + " listener=? ORDER BY"
+                                                                    + " at,source,device_id",
+                                                                user))));
                         case "getSparrowSource" -> PlayerPreferences.source(db);
                         case "getSparrowMetadata", "setSparrowMetadata" -> {
                             accounts.requireRole(user, "admin");
                             yield MetadataEditor.handle(db, ctx, method.startsWith("set"));
+                        }
+                        case "inspectSparrowPlexImport",
+                                "previewSparrowPlexImport",
+                                "commitSparrowPlexImport",
+                                "getSparrowPlexImport",
+                                "cancelSparrowPlexImport" -> {
+                            accounts.requireRole(user, "admin");
+                            yield plexAdmin.handle(method, user, ctx);
                         }
                         case "getSparrowArtistMerge", "setSparrowArtistMerge" -> {
                             accounts.requireRole(user, "admin");

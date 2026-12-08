@@ -28,9 +28,12 @@ final class Catalog {
                     CASE WHEN lower(t.artist)=lower((SELECT a.name FROM catalog_artist a WHERE a.id=g.artist_id))
                        THEN g.artist_id END AS "artistId",t.recording_mbid AS "musicBrainzId",
                     coalesce(g.display_year,g.original_year,e.edition_year) AS year,
-                    t.sampling_rate AS "samplingRate",t.bit_depth AS "bitDepth",t.bit_rate AS "bitRate"
+                    t.sampling_rate AS "samplingRate",t.bit_depth AS "bitDepth",t.bit_rate AS "bitRate",
+                    w.samples AS "sparrowWaveform"
              FROM catalog_track t JOIN catalog_edition e ON t.edition_id=e.id JOIN catalog_group g ON e.group_id=g.id
-             LEFT JOIN catalog_edition_art art ON art.edition_id=e.id
+              LEFT JOIN catalog_edition_art art ON art.edition_id=e.id
+              LEFT JOIN track raw_wave ON raw_wave.id=t.id
+              LEFT JOIN track_waveform w ON w.audio_hash=raw_wave.audio_hash AND w.version=1
             """;
 
     static Map<String, Object> artists(Connection db) throws SQLException {

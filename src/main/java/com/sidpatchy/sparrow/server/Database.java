@@ -38,6 +38,7 @@ final class Database {
             var v8 = script("schema-v8.sql");
             var v9 = script("schema-v9.sql");
             var v10 = script("schema-v10.sql");
+            var v11 = script("schema-v11.sql");
             write(connection -> {
                 int version = (int) one(connection, "PRAGMA user_version").get("user_version");
                 if (version == 0) {
@@ -114,6 +115,12 @@ final class Database {
                         migration.executeUpdate("PRAGMA user_version=10");
                     }
                 }
+                if (version < 11) {
+                    try (var migration = connection.createStatement()) {
+                        migration.executeUpdate(v11);
+                        migration.executeUpdate("PRAGMA user_version=11");
+                    }
+                }
                 return null;
             });
         }
@@ -139,6 +146,7 @@ final class Database {
         var v8 = script("schema-v8.sql");
         var v9 = script("schema-v9.sql");
         var v10 = script("schema-v10.sql");
+        var v11 = script("schema-v11.sql");
         write(c -> {
             try (var s = c.createStatement()) {
                 if (rows(
@@ -197,7 +205,12 @@ final class Database {
                 if (version == 9) {
                     s.executeUpdate(v10);
                     s.executeUpdate("UPDATE sparrow_schema SET version=10");
-                } else if (version != 10) throw new SQLException("Unsupported PostgreSQL schema");
+                    version = 10;
+                }
+                if (version == 10) {
+                    s.executeUpdate(v11);
+                    s.executeUpdate("UPDATE sparrow_schema SET version=11");
+                } else if (version != 11) throw new SQLException("Unsupported PostgreSQL schema");
             }
             return null;
         });
@@ -344,12 +357,17 @@ final class Database {
                                     "artwork_option",
                                     "metadata_override",
                                     "track",
+                                    "track_waveform",
                                     "preference",
                                     "listen",
                                     "plex_account",
                                     "plex_event",
                                     "plex_link",
                                     "plex_setting",
+                                    "plex_music_item",
+                                    "plex_activity",
+                                    "plex_snapshot",
+                                    "plex_snapshot_chunk",
                                     "plex_playlist",
                                     "plex_entry",
                                     "annotation",
@@ -374,7 +392,8 @@ final class Database {
                             throw new SQLException("Restore requires an empty Sparrow database");
                         }
                         try (var query = from.createStatement()) {
-                            query.setFetchSize(500);
+                            int batchSize = table.equals("plex_snapshot_chunk") ? 4 : 500;
+                            query.setFetchSize(batchSize);
                             try (var data = query.executeQuery("SELECT * FROM " + table)) {
                                 var meta = data.getMetaData();
                                 var columns = new ArrayList<String>();
@@ -395,7 +414,7 @@ final class Database {
                                         for (int i = 1; i <= columns.size(); i++)
                                             insert.setObject(i, data.getObject(i));
                                         insert.addBatch();
-                                        if (++pending == 500) {
+                                        if (++pending == batchSize) {
                                             insert.executeBatch();
                                             pending = 0;
                                         }
@@ -419,7 +438,7 @@ final class Database {
 
     private static void checkFormat(Connection connection) throws SQLException {
         if (!one(connection, "PRAGMA application_id").get("application_id").equals(APPLICATION_ID)
-                || !List.of(1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
+                || !List.of(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
                         .contains(one(connection, "PRAGMA user_version").get("user_version"))) {
             throw new SQLException("Not a supported Sparrow database");
         }

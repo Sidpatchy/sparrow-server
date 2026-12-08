@@ -86,6 +86,11 @@ public final class Main {
                                 .writerWithDefaultPrettyPrinter()
                                 .writeValueAsString(inventory));
             }
+            case "plex-export-snapshot" -> {
+                if (args.length != 3)
+                    throw new IllegalArgumentException("plex-export-snapshot CHECKSUM NEW_FILE");
+                PlexAdmin.exportArchive(db, args[1], Path.of(args[2]));
+            }
             case "plex-import", "plex-media" -> {
                 String usage =
                         command
@@ -180,9 +185,9 @@ public final class Main {
             default ->
                     throw new IllegalArgumentException(
                             "Commands: serve, import, identify, enrich, relocate, display-year,"
-                                + " backup, verify, restore, plex-accounts, plex-import,"
-                                + " plex-media, oidc-link, api-key, revoke-api-key,"
-                                + " revoke-oidc-credentials");
+                                    + " backup, verify, restore, plex-accounts, plex-import,"
+                                    + " plex-media, oidc-link, api-key, revoke-api-key,"
+                                    + " revoke-oidc-credentials");
         }
     }
 }

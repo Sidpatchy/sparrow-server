@@ -21,6 +21,101 @@ class ImportIntegrationTest {
     @TempDir Path root;
 
     @Test
+    void selectedPlexSnapshotRetainsUninterpretedDataAndLinksTranscodedEditions() throws Exception {
+        Path source = root.resolve("selected.db");
+        try (var c = DriverManager.getConnection("jdbc:sqlite:" + source);
+                var s = c.createStatement()) {
+            s.executeUpdate(
+                    """
+                    CREATE TABLE accounts(id INTEGER PRIMARY KEY,name TEXT);
+                    INSERT INTO accounts VALUES(1,'Owner');
+                    CREATE TABLE metadata_items(id INTEGER PRIMARY KEY,guid TEXT,metadata_type INTEGER,title TEXT,parent_id INTEGER,
+                        library_section_id INTEGER,duration INTEGER,"index" INTEGER,year INTEGER);
+                    INSERT INTO metadata_items VALUES(1,'artist',8,'Artist',NULL,3,NULL,NULL,NULL),
+                        (2,'album',9,'Album',1,3,NULL,NULL,1995),(3,'plex://track/a',10,'Song',2,3,NULL,1,1995),
+                        (4,'plex://track/book',10,'Book',NULL,4,10000,1,NULL);
+                    CREATE TABLE media_items(id INTEGER,metadata_item_id INTEGER,duration INTEGER);
+                    INSERT INTO media_items VALUES(1,3,1000);
+                    CREATE TABLE metadata_item_views(id INTEGER PRIMARY KEY,guid TEXT,metadata_type INTEGER,account_id INTEGER,
+                        viewed_at INTEGER,grandparent_title TEXT,parent_title TEXT,title TEXT,library_section_id INTEGER);
+                    INSERT INTO metadata_item_views VALUES(1,'plex://track/a',10,1,1704067200,'Artist','Album','Song',3),
+                        (2,'plex://track/book',10,1,1704067200,'Author','Book','Book',4);
+                    CREATE TABLE metadata_item_settings(id INTEGER PRIMARY KEY,guid TEXT,account_id INTEGER,view_count INTEGER,rating REAL,
+                        skip_count INTEGER,view_offset INTEGER);
+                    INSERT INTO metadata_item_settings VALUES(1,'plex://track/a',1,9,8,3,250),(2,'plex://track/book',1,6,8,2,200);
+                    CREATE TABLE statistics_media(id INTEGER PRIMARY KEY,account_id INTEGER,metadata_type INTEGER,device_id INTEGER,timespan INTEGER,at INTEGER,count INTEGER,duration INTEGER);
+                    INSERT INTO statistics_media VALUES(1,1,10,12,3,1704067200,2,5);
+                    CREATE TABLE unmodeled_data(value TEXT);
+                    INSERT INTO unmodeled_data VALUES('keep this exactly');
+                    """);
+        }
+        Path folder = Files.createDirectory(root.resolve("local-album"));
+        assertEquals(
+                0,
+                new ProcessBuilder(
+                                "ffmpeg",
+                                "-v",
+                                "error",
+                                "-f",
+                                "lavfi",
+                                "-i",
+                                "sine=duration=1",
+                                "-metadata",
+                                "title=Song",
+                                "-metadata",
+                                "artist=Artist",
+                                "-metadata",
+                                "album=Album",
+                                "-metadata",
+                                "track=1",
+                                folder.resolve("Song.flac").toString())
+                        .start()
+                        .waitFor());
+        var db = new Database(root.resolve("selected-target.sqlite"));
+        new Accounts(db, Map.of("alice", "secret"), null);
+        String edition = EditionImporter.scan(db, folder, null);
+        var mapping =
+                new PlexImport.Mapping(
+                        "selected", Map.of("1", "alice"), Map.of(), Set.of(3L), false);
+        byte[] original = Files.readAllBytes(source);
+        String checksum =
+                HexFormat.of()
+                        .formatHex(
+                                java.security.MessageDigest.getInstance("SHA-256")
+                                        .digest(original));
+        var archive =
+                new PlexAdmin.Archive(
+                        source, checksum, source.getFileName().toString(), original.length);
+        var preview = new PlexImport(mapping).run(db, source, true, false, archive);
+        assertEquals(1, preview.get("links").get("metadataMatches"));
+        assertTrue(db.read(c -> rows(c, "SELECT * FROM plex_snapshot")).isEmpty());
+        new PlexImport(mapping).run(db, source, false, false, archive);
+        assertEquals(1, db.read(c -> rows(c, "SELECT id FROM track")).size());
+        assertEquals(1, db.read(c -> rows(c, "SELECT * FROM plex_event")).size());
+        assertEquals(1, db.read(c -> rows(c, "SELECT * FROM plex_activity")).size());
+        String track =
+                (String)
+                        db.read(c -> one(c, "SELECT id FROM track WHERE edition_id=?", edition))
+                                .get("id");
+        var song = db.read(c -> ListenerLibrary.song(c, "alice", track));
+        assertEquals(3, ((Number) song.get("sparrowSkipCount")).intValue());
+        assertEquals(250, ((Number) song.get("sparrowResumeOffset")).intValue());
+        assertNotNull(song.get("sparrowWaveform"));
+        var chart =
+                Responses.JSON.valueToTree(
+                        db.read(c ->
+                                ListeningCharts.chart(c, "alice", "track", "all", null, null, 10)));
+        assertEquals(9, chart.at("/listeningChart/items/0/plays").asInt());
+        assertEquals(track, chart.at("/listeningChart/items/0/trackItem/id").asText());
+        Path recovered = root.resolve("recovered.db");
+        PlexAdmin.exportArchive(db, checksum, recovered);
+        assertArrayEquals(original, Files.readAllBytes(recovered));
+        new PlexImport(mapping).run(db, source, false, false, archive);
+        assertEquals(1, db.read(c -> rows(c, "SELECT * FROM plex_event")).size());
+        assertEquals(1, db.read(c -> rows(c, "SELECT * FROM plex_snapshot")).size());
+    }
+
+    @Test
     void recognitionUsesFingerprintThenCachesTheEntireRelease() throws Exception {
         Path folder = Files.createDirectory(root.resolve("untagged"));
         assertEquals(
@@ -184,6 +279,13 @@ class ImportIntegrationTest {
         var review =
                 Responses.JSON.valueToTree(db.read(c -> ListenerLibrary.review(c, "alice", 2024)));
         assertEquals(2, review.at("/yearInReview/artist/0/plays").asInt());
+        var chart =
+                Responses.JSON.valueToTree(
+                        db.read(c ->
+                                ListeningCharts.chart(
+                                        c, "alice", "artist", "all", null, null, 10)));
+        assertEquals("Artist", chart.at("/listeningChart/items/0/name").asText());
+        assertEquals(10, chart.at("/listeningChart/items/0/plays").asInt());
         var music = Files.createDirectory(root.resolve("Album"));
         for (String name : List.of("A", "B")) {
             assertEquals(
@@ -259,7 +361,7 @@ class ImportIntegrationTest {
                                 rows(
                                         c,
                                         "SELECT source_id FROM plex_event WHERE"
-                                            + " listener='future-listener'"))
+                                                + " listener='future-listener'"))
                         .size());
     }
 }

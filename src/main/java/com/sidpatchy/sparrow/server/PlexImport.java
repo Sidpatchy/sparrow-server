@@ -17,7 +17,16 @@ import java.util.*;
  * Imports a consistent read-only Plex SQLite snapshot. Source IDs, not filenames, identify plays.
  */
 final class PlexImport {
-    record Mapping(String source, Map<String, String> users, Map<String, String> paths) {}
+    record Mapping(
+            String source,
+            Map<String, String> users,
+            Map<String, String> paths,
+            Set<Long> sections,
+            boolean includeUnassigned) {
+        Mapping(String source, Map<String, String> users, Map<String, String> paths) {
+            this(source, users, paths, null, true);
+        }
+    }
 
     private final Mapping mapping;
     private final Map<String, Map<String, Integer>> report = new TreeMap<>();
@@ -39,6 +48,23 @@ final class PlexImport {
         this.mapping = mapping;
     }
 
+    private String sectionFilter(String column) {
+        if (mapping.sections() == null) return "1=1";
+        if (mapping.sections().isEmpty())
+            throw new IllegalArgumentException("Select at least one Plex library");
+        String ids =
+                mapping.sections().stream()
+                        .map(String::valueOf)
+                        .collect(java.util.stream.Collectors.joining(","));
+        return "("
+                + column
+                + " IN ("
+                + ids
+                + ")"
+                + (mapping.includeUnassigned() ? " OR " + column + " IS NULL" : "")
+                + ")";
+    }
+
     /**
      * Read only the identity and ownership information needed to make an explicit import mapping.
      */
@@ -55,7 +81,7 @@ final class PlexImport {
                     rows(
                             db,
                             "SELECT account_id,listener FROM plex_account WHERE source=? ORDER BY"
-                                + " account_id",
+                                    + " account_id",
                             source);
             var mappings = new LinkedHashMap<String, String>();
             for (var row : saved) {
@@ -96,7 +122,7 @@ final class PlexImport {
         });
     }
 
-    private static Connection openSnapshot(Path snapshot) throws Exception {
+    static Connection openSnapshot(Path snapshot) throws Exception {
         var config = new SQLiteConfig();
         config.setReadOnly(true);
         var plex =
@@ -238,6 +264,16 @@ final class PlexImport {
     Map<String, Map<String, Integer>> run(
             Database target, Path snapshot, boolean dryRun, boolean allowUnprovisioned)
             throws Exception {
+        return run(target, snapshot, dryRun, allowUnprovisioned, null);
+    }
+
+    Map<String, Map<String, Integer>> run(
+            Database target,
+            Path snapshot,
+            boolean dryRun,
+            boolean allowUnprovisioned,
+            PlexAdmin.Archive archive)
+            throws Exception {
         report.clear();
         linked.clear();
         try (var plex = openSnapshot(snapshot)) {
@@ -245,11 +281,14 @@ final class PlexImport {
             try {
                 target.write(db -> {
                     validateMappings(db, sourceAccounts.keySet(), allowUnprovisioned);
+                    importCatalog(plex, db);
                     linkTracks(plex, db);
                     importViews(plex, db);
                     importSettings(plex, db);
                     importPlaylists(plex, db);
+                    importActivity(plex, db);
                     if (dryRun) throw new PreviewComplete();
+                    if (archive != null) PlexAdmin.saveArchive(db, archive, mapping);
                     return null;
                 });
             } catch (PreviewComplete expected) {
@@ -308,27 +347,33 @@ final class PlexImport {
         report.computeIfAbsent(key, k -> new TreeMap<>()).merge(counter, 1, Integer::sum);
     }
 
+    private void count(String key, String counter, int amount) {
+        report.computeIfAbsent(key, k -> new TreeMap<>()).merge(counter, amount, Integer::sum);
+    }
+
     private String listener(Object account, String kind) {
         String user = mapping.users().get(String.valueOf(account));
         if (user == null) count("unmapped Plex account " + account, kind);
         return user;
     }
 
-    private static boolean table(Connection db, String name) throws SQLException {
+    static boolean table(Connection db, String name) throws SQLException {
         return !rows(db, "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", name)
                 .isEmpty();
     }
 
     private void linkTracks(Connection plex, Connection db) throws SQLException {
+        var candidates = new HashMap<String, Set<String>>();
         if (table(plex, "media_parts") && table(plex, "media_items")) {
             // More than one possible local track for a GUID is not an edition-level match.
-            var candidates = new HashMap<String, Set<String>>();
             each(
                     plex,
                     """
                     SELECT m.guid,m.title,p.file FROM metadata_items m JOIN media_items i ON i.metadata_item_id=m.id
                     JOIN media_parts p ON p.media_item_id=i.id WHERE m.metadata_type=10 AND m.guid IS NOT NULL
-                    """,
+                    """
+                            + " AND "
+                            + sectionFilter("m.library_section_id"),
                     row -> {
                         String file = (String) row.get("file");
                         if (file == null) return;
@@ -337,7 +382,7 @@ final class PlexImport {
                                 rows(
                                         db,
                                         "SELECT id FROM track WHERE path=? AND available=1 AND"
-                                            + " lower(title)=lower(?)",
+                                                + " lower(title)=lower(?)",
                                         path,
                                         row.get("title"));
                         var ids =
@@ -347,16 +392,134 @@ final class PlexImport {
                     });
             for (var entry : candidates.entrySet()) {
                 if (entry.getValue().size() != 1 || entry.getValue().contains("")) continue;
-                update(
-                        db,
-                        "INSERT INTO plex_link VALUES(?,?,?) ON CONFLICT DO NOTHING",
-                        mapping.source(),
-                        entry.getKey(),
-                        entry.getValue().iterator().next());
+                int inserted =
+                        update(
+                                db,
+                                "INSERT INTO plex_link VALUES(?,?,?) ON CONFLICT DO NOTHING",
+                                mapping.source(),
+                                entry.getKey(),
+                                entry.getValue().iterator().next());
+                count("links", inserted > 0 ? "pathMatches" : "existingMatches");
             }
         }
+        // A Plex library may have MP3s while the same releases are stored as FLAC in Sparrow.
+        // Require matching artist, release, title, track position and duration, and never choose
+        // between multiple possible local editions.
+        var columns =
+                rows(plex, "PRAGMA table_info(metadata_items)").stream()
+                        .map(r -> r.get("name"))
+                        .toList();
+        if (columns.contains("duration") && columns.contains("index"))
+            linkMetadata(plex, db, candidates);
         for (var link : rows(db, "SELECT guid FROM plex_link WHERE source=?", mapping.source()))
             linked.add((String) link.get("guid"));
+    }
+
+    private record TrackMatch(String id, int position, int seconds) {}
+
+    private void linkMetadata(Connection plex, Connection db, Map<String, Set<String>> paths)
+            throws SQLException {
+        var names = new HashMap<String, Set<String>>();
+        for (var row :
+                rows(
+                        db,
+                        "SELECT i.primary_id,a.name FROM artist_identity i JOIN artist a ON"
+                                + " a.id=i.id"))
+            names.computeIfAbsent((String) row.get("primary_id"), unused -> new HashSet<>())
+                    .add(Recognition.normalized((String) row.get("name")));
+        var index = new HashMap<String, List<TrackMatch>>();
+        for (var row :
+                rows(
+                        db,
+                        """
+                        SELECT t.id,t.title,t.position,t.seconds,g.title AS album,i.primary_id FROM track t
+                        JOIN edition e ON e.id=t.edition_id JOIN album_group g ON g.id=e.group_id
+                        JOIN artist_identity i ON i.id=g.artist_id WHERE t.available=1
+                        """)) {
+            for (String name : names.getOrDefault((String) row.get("primary_id"), Set.of())) {
+                String key =
+                        name
+                                + "|"
+                                + normalizedAlbum((String) row.get("album"))
+                                + "|"
+                                + Recognition.normalized((String) row.get("title"));
+                index.computeIfAbsent(key, unused -> new ArrayList<>())
+                        .add(
+                                new TrackMatch(
+                                        (String) row.get("id"),
+                                        ((Number) row.get("position")).intValue(),
+                                        ((Number) row.get("seconds")).intValue()));
+            }
+        }
+        var matches = new HashMap<String, Set<String>>();
+        boolean mediaDuration =
+                rows(plex, "PRAGMA table_info(media_items)").stream()
+                        .anyMatch(row -> "duration".equals(row.get("name")));
+        String duration =
+                mediaDuration ? "coalesce(nullif(m.duration,0),i.duration)" : "m.duration";
+        String mediaJoin =
+                mediaDuration ? " LEFT JOIN media_items i ON i.metadata_item_id=m.id " : " ";
+        each(
+                plex,
+                "SELECT m.guid,m.title,m.\"index\" AS position,"
+                        + duration
+                        + " AS duration,p.title AS album,a.title AS artist FROM metadata_items m"
+                        + " JOIN metadata_items p ON p.id=m.parent_id JOIN metadata_items a ON"
+                        + " a.id=p.parent_id"
+                        + mediaJoin
+                        + " WHERE m.metadata_type=10 AND m.guid IS NOT NULL AND "
+                        + duration
+                        + ">0 AND m.\"index\">0 AND "
+                        + sectionFilter("m.library_section_id"),
+                row -> {
+                    String guid = (String) row.get("guid");
+                    if (paths.getOrDefault(guid, Set.of()).stream().anyMatch(id -> !id.isEmpty()))
+                        return;
+                    if (row.get("artist") == null
+                            || row.get("album") == null
+                            || row.get("title") == null) return;
+                    String key =
+                            Recognition.normalized((String) row.get("artist"))
+                                    + "|"
+                                    + normalizedAlbum((String) row.get("album"))
+                                    + "|"
+                                    + Recognition.normalized((String) row.get("title"));
+                    int position = ((Number) row.get("position")).intValue();
+                    double seconds = ((Number) row.get("duration")).doubleValue() / 1000d;
+                    var ids = matches.computeIfAbsent(guid, unused -> new HashSet<>());
+                    var possible =
+                            index.getOrDefault(key, List.of()).stream()
+                                    .filter(t ->
+                                            t.position() == position
+                                                    && Math.abs(t.seconds() - seconds)
+                                                            <= Math.max(2, seconds * .015))
+                                    .toList();
+                    if (possible.isEmpty()) ids.add("");
+                    else possible.forEach(t -> ids.add(t.id()));
+                });
+        for (var entry : matches.entrySet()) {
+            if (entry.getValue().size() != 1 || entry.getValue().contains("")) {
+                count(
+                        "links",
+                        entry.getValue().size() > 1
+                                ? "ambiguousMetadataMatches"
+                                : "unmatchedMetadata");
+                continue;
+            }
+            int inserted =
+                    update(
+                            db,
+                            "INSERT INTO plex_link VALUES(?,?,?) ON CONFLICT DO NOTHING",
+                            mapping.source(),
+                            entry.getKey(),
+                            entry.getValue().iterator().next());
+            count("links", inserted > 0 ? "metadataMatches" : "existingMatches");
+        }
+    }
+
+    private static String normalizedAlbum(String title) {
+        return Recognition.normalized(
+                title.replaceFirst("(?i)\\s*\\(\\d+\\s*bit\\s*[/_-]\\s*[\\d.]+\\s*kHz\\)$", ""));
     }
 
     private String mappedPath(String file) {
@@ -378,9 +541,25 @@ final class PlexImport {
     }
 
     private void importViews(Connection plex, Connection db) throws SQLException {
+        if (mapping.sections() != null)
+            count(
+                    "excluded libraries or unassigned",
+                    "trackPlayRows",
+                    ((Number)
+                                    one(
+                                                    plex,
+                                                    "SELECT count(*) AS n FROM metadata_item_views"
+                                                            + " WHERE metadata_type=10 AND NOT"
+                                                            + " coalesce("
+                                                            + sectionFilter("library_section_id")
+                                                            + ",0)")
+                                            .get("n"))
+                            .intValue());
         each(
                 plex,
-                "SELECT * FROM metadata_item_views WHERE metadata_type=10 ORDER BY id",
+                "SELECT * FROM metadata_item_views WHERE metadata_type=10 AND "
+                        + sectionFilter("library_section_id")
+                        + " ORDER BY id",
                 row -> {
                     String user = listener(row.get("account_id"), "views");
                     if (user == null) return;
@@ -392,8 +571,8 @@ final class PlexImport {
                             update(
                                     db,
                                     """
-                                    INSERT INTO plex_event(source,source_id,listener,guid,played_at,artist,album,title,raw_data)
-                                    VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(source,source_id) DO NOTHING
+                                    INSERT INTO plex_event(source,source_id,listener,guid,played_at,artist,album,title,raw_data,release_year)
+                                    VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(source,source_id) DO NOTHING
                                     """,
                                     mapping.source(),
                                     row.get("id"),
@@ -403,13 +582,14 @@ final class PlexImport {
                                     row.get("grandparent_title"),
                                     row.get("parent_title"),
                                     row.get("title"),
-                                    json(row));
+                                    json(row),
+                                    releaseYear(row.get("originally_available_at")));
                     if (inserted == 0) {
                         var saved =
                                 one(
                                         db,
                                         "SELECT listener,guid,played_at FROM plex_event WHERE"
-                                            + " source=? AND source_id=?",
+                                                + " source=? AND source_id=?",
                                         mapping.source(),
                                         row.get("id"));
                         if (!user.equals(saved.get("listener"))
@@ -430,6 +610,29 @@ final class PlexImport {
 
     private void importSettings(Connection plex, Connection db) throws SQLException {
         if (!table(plex, "metadata_item_settings")) return;
+        String selection =
+                mapping.sections() == null
+                        ? ""
+                        : " AND (EXISTS(SELECT 1 FROM metadata_items m WHERE m.guid=s.guid AND "
+                                + sectionFilter("m.library_section_id")
+                                + ") OR EXISTS(SELECT 1 FROM metadata_item_views v WHERE"
+                                + " v.guid=s.guid AND "
+                                + sectionFilter("v.library_section_id")
+                                + ")"
+                                + (mapping.includeUnassigned()
+                                        ? " OR (NOT EXISTS(SELECT 1 FROM metadata_items m WHERE"
+                                                + " m.guid=s.guid AND m.library_section_id IS NOT"
+                                                + " NULL) AND NOT EXISTS(SELECT 1 FROM"
+                                                + " metadata_item_views v WHERE v.guid=s.guid AND"
+                                                + " v.library_section_id IS NOT NULL))"
+                                        : "")
+                                + ") AND NOT EXISTS(SELECT 1 FROM metadata_items m WHERE"
+                                + " m.guid=s.guid AND m.library_section_id IS NOT NULL AND NOT "
+                                + sectionFilter("m.library_section_id")
+                                + ") AND NOT EXISTS(SELECT 1 FROM metadata_item_views v WHERE"
+                                + " v.guid=s.guid AND v.library_section_id IS NOT NULL AND NOT "
+                                + sectionFilter("v.library_section_id")
+                                + ")";
         each(
                 plex,
                 """
@@ -437,8 +640,9 @@ final class PlexImport {
                                UNION SELECT guid,metadata_type FROM metadata_item_views),
                      known AS (SELECT guid,min(metadata_type) AS item_type FROM types GROUP BY guid)
                 SELECT s.*,k.item_type FROM metadata_item_settings s LEFT JOIN known k ON k.guid=s.guid
-                WHERE k.item_type IS NULL OR k.item_type IN (8,9,10)
-                """,
+                WHERE (k.item_type IS NULL OR k.item_type IN (8,9,10))
+                """
+                        + selection,
                 row -> {
                     Integer type = (Integer) row.get("item_type");
                     if (type == null) {
@@ -453,16 +657,38 @@ final class PlexImport {
                     count(user, "settings");
                     if (type == null) count(user, "unclassifiedSettings");
                     if (row.containsKey("rating")) count(user, "ratings");
+                    if (row.get("skip_count") instanceof Number n && n.longValue() > 0)
+                        count(user, "settingsWithSkips");
+                    if (row.get("view_offset") instanceof Number n && n.longValue() > 0)
+                        count(user, "settingsWithResumeOffsets");
+                    if (!linked.contains(row.get("guid"))) count(user, "unlinkedSettings");
+                    var prior =
+                            rows(
+                                    db,
+                                    "SELECT listener,guid FROM plex_setting WHERE source=? AND"
+                                            + " source_id=?",
+                                    mapping.source(),
+                                    row.get("id"));
+                    if (!prior.isEmpty()
+                            && (!user.equals(prior.getFirst().get("listener"))
+                                    || !Objects.equals(
+                                            row.get("guid"), prior.getFirst().get("guid"))))
+                        throw new SQLException(
+                                "Plex setting ID collision; verify source identifier: "
+                                        + row.get("id"));
                     update(
                             db,
                             """
-                            INSERT INTO plex_setting VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(source,source_id)
+                            INSERT INTO plex_setting(source,source_id,listener,guid,rating,play_count,last_played,raw_data,item_type,skip_count,last_skipped,resume_offset,last_rated)
+                            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(source,source_id)
                             DO UPDATE SET rating=excluded.rating,
                                 play_count=CASE WHEN plex_setting.play_count>coalesce(excluded.play_count,-1)
                                     THEN plex_setting.play_count ELSE excluded.play_count END,
                                 last_played=CASE WHEN plex_setting.last_played>coalesce(excluded.last_played,-1)
                                     THEN plex_setting.last_played ELSE excluded.last_played END,
-                                raw_data=excluded.raw_data,item_type=excluded.item_type
+                                raw_data=excluded.raw_data,item_type=excluded.item_type,
+                                skip_count=CASE WHEN plex_setting.skip_count>coalesce(excluded.skip_count,-1) THEN plex_setting.skip_count ELSE excluded.skip_count END,
+                                last_skipped=excluded.last_skipped,resume_offset=excluded.resume_offset,last_rated=excluded.last_rated
                             """,
                             mapping.source(),
                             row.get("id"),
@@ -472,7 +698,94 @@ final class PlexImport {
                             row.get("view_count"),
                             timestamp(row.get("last_viewed_at")),
                             json(row),
-                            type);
+                            type,
+                            row.get("skip_count"),
+                            timestamp(row.get("last_skipped_at")),
+                            row.get("view_offset"),
+                            timestamp(row.get("last_rated_at")));
+                });
+    }
+
+    private void importCatalog(Connection plex, Connection db) throws SQLException {
+        each(
+                plex,
+                """
+                SELECT m.*,p.title AS parent_title,g.title AS grandparent_title
+                FROM metadata_items m LEFT JOIN metadata_items p ON p.id=m.parent_id
+                LEFT JOIN metadata_items g ON g.id=p.parent_id
+                WHERE m.metadata_type IN(8,9,10) AND
+                """
+                        + sectionFilter("m.library_section_id"),
+                row -> {
+                    int type = ((Number) row.get("metadata_type")).intValue();
+                    Object artist =
+                            type == 8
+                                    ? row.get("title")
+                                    : type == 9
+                                            ? row.get("parent_title")
+                                            : row.get("grandparent_title");
+                    Object album =
+                            type == 9
+                                    ? row.get("title")
+                                    : type == 10 ? row.get("parent_title") : null;
+                    Object year = row.get("year");
+                    if (year == null) year = releaseYear(row.get("originally_available_at"));
+                    update(
+                            db,
+                            """
+                            INSERT INTO plex_music_item(source,source_id,guid,item_type,section_id,artist,album,title,release_year,duration,raw_data)
+                            VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(source,source_id) DO UPDATE SET
+                            guid=excluded.guid,item_type=excluded.item_type,section_id=excluded.section_id,artist=excluded.artist,
+                            album=excluded.album,title=excluded.title,release_year=excluded.release_year,duration=excluded.duration,raw_data=excluded.raw_data
+                            """,
+                            mapping.source(),
+                            row.get("id"),
+                            row.get("guid"),
+                            type,
+                            row.get("library_section_id"),
+                            artist,
+                            album,
+                            row.get("title"),
+                            year,
+                            row.get("duration"),
+                            json(row));
+                    count("catalog", "musicItems");
+                });
+    }
+
+    private static Integer releaseYear(Object value) {
+        if (value == null) return null;
+        String text = value.toString();
+        if (text.matches("\\d{4}-.*")) return Integer.valueOf(text.substring(0, 4));
+        Long date = timestamp(value);
+        return date == null ? null : Instant.ofEpochMilli(date).atZone(ZoneOffset.UTC).getYear();
+    }
+
+    private void importActivity(Connection plex, Connection db) throws SQLException {
+        if (!table(plex, "statistics_media")) return;
+        each(
+                plex,
+                "SELECT * FROM statistics_media WHERE metadata_type=10",
+                row -> {
+                    String user = listener(row.get("account_id"), "activitySummaries");
+                    if (user == null) return;
+                    update(
+                            db,
+                            """
+                            INSERT INTO plex_activity(source,source_id,listener,device_id,timespan,at,play_count,duration,raw_data)
+                            VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(source,source_id) DO UPDATE SET
+                            play_count=excluded.play_count,duration=excluded.duration,raw_data=excluded.raw_data
+                            """,
+                            mapping.source(),
+                            row.get("id"),
+                            user,
+                            Objects.toString(row.get("device_id"), null),
+                            row.get("timespan"),
+                            timestamp(row.get("at")),
+                            row.get("count"),
+                            row.get("duration"),
+                            json(row));
+                    count(user, "activitySummaries");
                 });
     }
 
@@ -491,9 +804,15 @@ final class PlexImport {
                             rows(
                                     plex,
                                     """
-                                    SELECT p.*,m.guid,m.title,m.metadata_type FROM play_queue_generators p
-                                    LEFT JOIN metadata_items m ON m.id=p.metadata_item_id WHERE p.playlist_id=? ORDER BY p."order",p.id
-                                    """,
+                                    SELECT p.*,m.guid,m.title,m.metadata_type\
+                                    """
+                                            + (mapping.sections() == null
+                                                    ? ""
+                                                    : ",m.library_section_id")
+                                            + """
+                                             FROM play_queue_generators p
+                                            LEFT JOIN metadata_items m ON m.id=p.metadata_item_id WHERE p.playlist_id=? ORDER BY p."order",p.id
+                                            """,
                                     list.get("id"));
                     if (entries.stream()
                             .anyMatch(r ->
@@ -501,6 +820,15 @@ final class PlexImport {
                                             && ((Number) r.get("metadata_type")).intValue()
                                                     != 10)) {
                         count(user, "nonTrackPlaylists");
+                        return;
+                    }
+                    if (mapping.sections() != null
+                            && entries.stream()
+                                    .anyMatch(r ->
+                                            r.get("library_section_id") instanceof Number section
+                                                    && !mapping.sections()
+                                                            .contains(section.longValue()))) {
+                        count(user, "excludedMixedPlaylists");
                         return;
                     }
                     String id =

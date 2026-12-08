@@ -148,86 +148,92 @@ final class EditionImporter {
         String releaseTypes =
                 releaseTypes(
                         songs, confirmed ? evidence.path("release").path("release-group") : null);
-        return database.write(db -> {
-            if (relocatedEdition != null) {
-                var old = one(db, "SELECT folder FROM edition WHERE id=?", relocatedEdition);
-                if (Files.exists(Path.of((String) old.get("folder")))) {
-                    throw new IllegalArgumentException(
-                            "Old edition directory still exists; import a copy separately");
-                }
-                if (songs.isEmpty())
-                    throw new IllegalArgumentException("Destination has no supported audio files");
-                update(
-                        db,
-                        "UPDATE edition SET folder=? WHERE id=?",
-                        folder.toString(),
-                        relocatedEdition);
-            }
-            String edition = saveEdition(db, folder, label, resolved, confirmed);
-            if (releaseTypes != null)
-                update(
-                        db,
-                        "UPDATE album_group SET release_types=?,release_type_source=? WHERE"
-                            + " id=(SELECT group_id FROM edition WHERE id=?) AND (?=1 OR"
-                            + " release_type_source IS NULL OR release_type_source<>'musicbrainz')",
-                        releaseTypes,
-                        confirmed ? "musicbrainz" : "tags",
-                        edition,
-                        confirmed ? 1 : 0);
-            if (artistArt != null)
-                update(
-                        db,
-                        """
-                        INSERT INTO artist_art(artist_id,mime,image,revision)
-                        SELECT g.artist_id,?,?,? FROM edition e JOIN album_group g ON g.id=e.group_id WHERE e.id=?
-                        ON CONFLICT(artist_id) DO UPDATE SET mime=excluded.mime,image=excluded.image,revision=excluded.revision
-                        """,
-                        artistArt.mime(),
-                        artistArt.bytes(),
-                        artistArt.revision(),
-                        edition);
-            if (confirmed
-                    && releaseCredit.size() == 1
-                    && releaseCredit.get(0).path("artist").path("id").isTextual())
-                update(
-                        db,
-                        "UPDATE artist SET musicbrainz_id=coalesce(musicbrainz_id,?) WHERE"
-                                + " id=(SELECT g.artist_id FROM edition e JOIN album_group g ON"
-                                + " g.id=e.group_id WHERE e.id=?)",
-                        releaseCredit.get(0).path("artist").path("id").asText(),
-                        edition);
-            for (var item : localMetadata.entrySet()) {
-                var tags = item.getValue();
-                update(
-                        db,
-                        "UPDATE track SET genre=?,lyrics=?,lyrics_synced=?,lyrics_layers=? WHERE"
-                                + " edition_id=? AND path=? AND available=1",
-                        tags.genre(),
-                        tags.plain(),
-                        tags.synced(),
-                        tags.layers().isEmpty() ? null : PlexImport.json(tags.layers()),
-                        edition,
-                        item.getKey().toString());
-            }
-            if (art != null) {
-                update(
-                        db,
-                        "INSERT INTO edition_art VALUES(?,?,?) ON CONFLICT(edition_id) DO UPDATE"
-                                + " SET mime=excluded.mime,image=excluded.image",
-                        edition,
-                        art.mime(),
-                        art.bytes());
-            } else if (!songs.isEmpty()) {
-                update(db, "DELETE FROM edition_art WHERE edition_id=?", edition);
-            }
-            if (!songs.isEmpty())
-                update(db, "UPDATE edition SET recognition=? WHERE id=?", report, edition);
-            update(
-                    db,
-                    "UPDATE catalog_state SET revision=revision+1,modified=?",
-                    System.currentTimeMillis());
-            return edition;
-        });
+        String scanned =
+                database.write(db -> {
+                    if (relocatedEdition != null) {
+                        var old =
+                                one(db, "SELECT folder FROM edition WHERE id=?", relocatedEdition);
+                        if (Files.exists(Path.of((String) old.get("folder")))) {
+                            throw new IllegalArgumentException(
+                                    "Old edition directory still exists; import a copy separately");
+                        }
+                        if (songs.isEmpty())
+                            throw new IllegalArgumentException(
+                                    "Destination has no supported audio files");
+                        update(
+                                db,
+                                "UPDATE edition SET folder=? WHERE id=?",
+                                folder.toString(),
+                                relocatedEdition);
+                    }
+                    String edition = saveEdition(db, folder, label, resolved, confirmed);
+                    if (releaseTypes != null)
+                        update(
+                                db,
+                                "UPDATE album_group SET release_types=?,release_type_source=? WHERE"
+                                    + " id=(SELECT group_id FROM edition WHERE id=?) AND (?=1 OR"
+                                    + " release_type_source IS NULL OR"
+                                    + " release_type_source<>'musicbrainz')",
+                                releaseTypes,
+                                confirmed ? "musicbrainz" : "tags",
+                                edition,
+                                confirmed ? 1 : 0);
+                    if (artistArt != null)
+                        update(
+                                db,
+                                """
+                                INSERT INTO artist_art(artist_id,mime,image,revision)
+                                SELECT g.artist_id,?,?,? FROM edition e JOIN album_group g ON g.id=e.group_id WHERE e.id=?
+                                ON CONFLICT(artist_id) DO UPDATE SET mime=excluded.mime,image=excluded.image,revision=excluded.revision
+                                """,
+                                artistArt.mime(),
+                                artistArt.bytes(),
+                                artistArt.revision(),
+                                edition);
+                    if (confirmed
+                            && releaseCredit.size() == 1
+                            && releaseCredit.get(0).path("artist").path("id").isTextual())
+                        update(
+                                db,
+                                "UPDATE artist SET musicbrainz_id=coalesce(musicbrainz_id,?) WHERE"
+                                    + " id=(SELECT g.artist_id FROM edition e JOIN album_group g ON"
+                                    + " g.id=e.group_id WHERE e.id=?)",
+                                releaseCredit.get(0).path("artist").path("id").asText(),
+                                edition);
+                    for (var item : localMetadata.entrySet()) {
+                        var tags = item.getValue();
+                        update(
+                                db,
+                                "UPDATE track SET genre=?,lyrics=?,lyrics_synced=?,lyrics_layers=?"
+                                    + " WHERE edition_id=? AND path=? AND available=1",
+                                tags.genre(),
+                                tags.plain(),
+                                tags.synced(),
+                                tags.layers().isEmpty() ? null : PlexImport.json(tags.layers()),
+                                edition,
+                                item.getKey().toString());
+                    }
+                    if (art != null) {
+                        update(
+                                db,
+                                "INSERT INTO edition_art VALUES(?,?,?) ON CONFLICT(edition_id) DO"
+                                    + " UPDATE SET mime=excluded.mime,image=excluded.image",
+                                edition,
+                                art.mime(),
+                                art.bytes());
+                    } else if (!songs.isEmpty()) {
+                        update(db, "DELETE FROM edition_art WHERE edition_id=?", edition);
+                    }
+                    if (!songs.isEmpty())
+                        update(db, "UPDATE edition SET recognition=? WHERE id=?", report, edition);
+                    update(
+                            db,
+                            "UPDATE catalog_state SET revision=revision+1,modified=?",
+                            System.currentTimeMillis());
+                    return edition;
+                });
+        Waveforms.backfill(database, scanned);
+        return scanned;
     }
 
     private static String suffix(Path path) {

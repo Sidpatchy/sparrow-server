@@ -66,6 +66,10 @@ final class LibraryExperience {
     }
 
     static Map<String, ?> waveform(Database db, String id) throws Exception {
+        return Waveforms.get(db, id);
+    }
+
+    static Map<String, ?> analyzeWaveform(Database db, String id) throws Exception {
         var row =
                 db.read(c ->
                         one(
@@ -79,9 +83,18 @@ final class LibraryExperience {
             if (!DECODERS.tryAcquire()) throw new Server.ApiError(0, "Waveform generation is busy");
             try {
                 Path file = Path.of((String) row.get("path"));
+                var modified = java.nio.file.Files.getLastModifiedTime(file);
                 if (!file.equals(file.toRealPath())
                         || java.nio.file.Files.size(file)
                                 != ((Number) row.get("bytes")).longValue())
+                    throw new Missing("Track changed; rescan the edition");
+                var digest = java.security.MessageDigest.getInstance("SHA-256");
+                try (var in =
+                        new java.security.DigestInputStream(
+                                java.nio.file.Files.newInputStream(file), digest)) {
+                    in.transferTo(java.io.OutputStream.nullOutputStream());
+                }
+                if (!hash.equals(java.util.HexFormat.of().formatHex(digest.digest())))
                     throw new Missing("Track changed; rescan the edition");
                 double[] peaks = new double[BINS];
                 double[] energy = new double[LOUDNESS_BINS];
@@ -168,6 +181,10 @@ final class LibraryExperience {
                                 stream.path("bits_per_sample").asInt());
                 if (rate > 0) result.put("samplingRate", rate);
                 if (bits > 0) result.put("bitDepth", bits);
+                if (!modified.equals(java.nio.file.Files.getLastModifiedTime(file))
+                        || java.nio.file.Files.size(file)
+                                != ((Number) row.get("bytes")).longValue())
+                    throw new Missing("Track changed during waveform analysis");
                 WAVEFORMS.put(hash, result);
             } finally {
                 DECODERS.release();

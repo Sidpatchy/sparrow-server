@@ -3486,6 +3486,113 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/GetScanStatus'}
         '500': {description: Unexpected internal failure (may be a non-Subsonic HTTP response).}
+  /rest/getSparrowListeningChart:
+    get:
+      tags: [Music]
+      operationId: getSparrowListeningChart
+      summary: Listener-specific ranked artists, releases or tracks, including unmatched imported history.
+      parameters:
+      - {name: kind, in: query, required: true, schema: {type: string, enum: [artist, album, track]}}
+      - {name: period, in: query, schema: {type: string, enum: ['all', '7', '30', '90', '365', 'year'], default: all}}
+      - {name: releaseFrom, in: query, schema: {type: integer, minimum: 1, maximum: 9999}}
+      - {name: releaseTo, in: query, schema: {type: integer, minimum: 1, maximum: 9999}}
+      - {name: size, in: query, schema: {type: integer, minimum: 1, maximum: 500, default: 100}}
+      responses:
+        '200': {$ref: '#/components/responses/SparrowListeningChart'}
+  /rest/getSparrowListeningActivity:
+    get:
+      tags: [Music]
+      operationId: getSparrowListeningActivity
+      summary: Imported Plex track-type device activity buckets; bucket resolutions may overlap.
+      responses:
+        '200': {$ref: '#/components/responses/SparrowListeningChart'}
+  /rest/inspectSparrowPlexImport:
+    post:
+      tags: [System]
+      operationId: inspectSparrowPlexImport
+      summary: Stage a private copy of a server-side Plex snapshot and inventory its data (administrator only).
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              allOf:
+              - {$ref: '#/components/schemas/FormAuthentication'}
+              - {$ref: '#/components/schemas/FormOptions'}
+              - type: object
+                required: [path, source]
+                properties:
+                  path: {type: string}
+                  source: {type: string}
+      responses:
+        '200': {$ref: '#/components/responses/SparrowPlexImport'}
+  /rest/previewSparrowPlexImport:
+    post:
+      tags: [System]
+      operationId: previewSparrowPlexImport
+      summary: Run an import preview in a transaction that is rolled back (administrator only).
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              allOf:
+              - {$ref: '#/components/schemas/FormAuthentication'}
+              - {$ref: '#/components/schemas/FormOptions'}
+              - type: object
+                required: [id, mapping]
+                properties:
+                  id: {type: string}
+                  mapping: {type: string, description: JSON source users paths sections and includeUnassigned mapping.}
+      responses:
+        '200': {$ref: '#/components/responses/SparrowPlexImport'}
+  /rest/commitSparrowPlexImport:
+    post:
+      tags: [System]
+      operationId: commitSparrowPlexImport
+      summary: Confirm the last preview and preserve the original snapshot (administrator only).
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              allOf:
+              - {$ref: '#/components/schemas/FormAuthentication'}
+              - {$ref: '#/components/schemas/FormOptions'}
+              - type: object
+                required: [id]
+                properties:
+                  id: {type: string}
+      responses:
+        '200': {$ref: '#/components/responses/SparrowPlexImport'}
+  /rest/getSparrowPlexImport:
+    get:
+      tags: [System]
+      operationId: getSparrowPlexImport
+      summary: Read progress and coverage report for an owned import session (administrator only).
+      parameters:
+      - {name: id, in: query, required: true, schema: {type: string}}
+      responses:
+        '200': {$ref: '#/components/responses/SparrowPlexImport'}
+  /rest/cancelSparrowPlexImport:
+    post:
+      tags: [System]
+      operationId: cancelSparrowPlexImport
+      summary: Discard a non-running staged session without deleting an already imported archive (administrator only).
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              allOf:
+              - {$ref: '#/components/schemas/FormAuthentication'}
+              - {$ref: '#/components/schemas/FormOptions'}
+              - type: object
+                required: [id]
+                properties:
+                  id: {type: string}
+      responses:
+        '200': {$ref: '#/components/responses/SparrowPlexImport'}
   /rest/getSparrowLibraryOverview:
     get:
       tags: [System]
@@ -7400,6 +7507,77 @@ components:
           schema: {type: object}
         application/javascript:
           schema: {type: string}
+    SparrowListeningChart:
+      description: Listener-specific ranked results or source activity buckets.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [subsonic-response]
+            properties:
+              subsonic-response:
+                allOf:
+                - oneOf:
+                  - {$ref: '#/components/schemas/Success'}
+                  - {$ref: '#/components/schemas/Failure'}
+                - type: object
+                  properties:
+                    listeningChart:
+                      type: object
+                      required: [kind, period, items]
+                      properties:
+                        kind: {type: string}
+                        period: {type: string}
+                        items:
+                          type: array
+                          items:
+                            type: object
+                            required: [name, plays]
+                            properties:
+                              name: {type: string}
+                              artist: {type: string}
+                              plays: {type: integer}
+                              releaseYear: {type: integer}
+                              artistItem: {$ref: '#/components/schemas/Artist'}
+                              albumItem: {$ref: '#/components/schemas/Album'}
+                              trackItem: {type: object}
+                    listeningActivity:
+                      type: object
+                      properties:
+                        buckets:
+                          type: array
+                          items: {type: object}
+        application/xml:
+          schema: {type: object}
+    SparrowPlexImport:
+      description: Private staged Plex import session and coverage report.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [subsonic-response]
+            properties:
+              subsonic-response:
+                allOf:
+                - oneOf:
+                  - {$ref: '#/components/schemas/Success'}
+                  - {$ref: '#/components/schemas/Failure'}
+                - type: object
+                  properties:
+                    plexImport:
+                      type: object
+                      required: [id, state, checksum, bytes, filename, inventory]
+                      properties:
+                        id: {type: string}
+                        state: {type: string, enum: [inspected, previewing, previewed, importing, imported, failed]}
+                        checksum: {type: string}
+                        bytes: {type: integer}
+                        filename: {type: string}
+                        inventory: {type: object}
+                        report: {type: object}
+                        error: {type: string}
+        application/xml:
+          schema: {type: object}
     SparrowMetadata:
       description: Catalog metadata, settings, preview or write-back response.
       content:
@@ -8134,6 +8312,9 @@ components:
           description: Source audio file size in bytes.
           xml: {attribute: true}
         samplingRate: {type: integer, minimum: 1, description: Source sample rate in Hz.}
+        sparrowWaveform: {type: string, description: Base64-encoded 96 peak and 512 loudness bytes, normalized to 0-255.}
+        sparrowSkipCount: {type: integer, description: Imported Plex lifetime skip count for a linked track.}
+        sparrowResumeOffset: {type: integer, description: Imported Plex resume offset in milliseconds.}
         bitDepth: {type: integer, minimum: 1, description: Source bit depth where meaningful.}
         bitRate: {type: integer, minimum: 1, description: Source bitrate in kbps.}
         suffix:

@@ -338,6 +338,30 @@ Authenticated calls use `u`, `s`, and `t` (hex MD5 of password + salt), `u` and
 - **`sparrowStatistics` v1:** `getSparrowYearInReview?year=2024` returns album,
   artist and track counts in the authenticated listener's UTC year;
   `getSparrowListeningStats` includes undated lifetime counts.
+ - **`sparrowListeningCharts` v1:** `getSparrowListeningChart` ranks artists,
+   release groups, or tracks for the authenticated listener. All time uses the
+   greater of Plex's event counts and lifetime counters for each source GUID,
+   plus Sparrow plays; dated periods use dated events only. `releaseFrom` and
+   `releaseTo` filter by original release year. Unmatched history remains visible.
+   `getSparrowListeningActivity` returns imported Plex track-type activity
+   buckets; timespan resolutions can overlap and must not be summed together.
+ - **`sparrowPlexImport` v1:** The administrator import wizard stages a
+   read-only server-side snapshot, inventories all tables, selects music
+   libraries, maps accounts and paths, previews a rollback-only import, and
+   commits explicitly. The complete source database is preserved in backup-safe
+   chunks with its SHA-256, including tables not yet interpreted by Sparrow.
+   `plex-export-snapshot CHECKSUM NEW_FILE` reconstructs and verifies the file.
+   Plex external artwork, analysis bundles, audio and companion databases are
+   not contained in the snapshot. The import reads play events, lifetime
+   counters, ratings, skip and resume settings, music identities, playlists,
+   and track-type activity summaries. Unmatched and ambiguous links are
+   reported. If paths differ, a unique artist/album/title/track-number/duration
+   match can link the recording. SSH or filesystem access is only required to
+   place the snapshot on the server; the subsequent workflow is graphical.
+ - **`sparrowWaveforms` v1:** waveform metadata is generated during scan and
+   backfilled on startup, persisted by decoded audio hash and analysis version,
+   and supplied inline in track responses. `getSparrowWaveform` reads the
+   stored result; it never launches a decoder.
 - **`sparrowExperience` v1:** `getSparrowLibraryOverview` reports available
   catalog counts, `getSparrowRecentPlays` merges dated local and Plex plays for
   the authenticated listener, and `getSparrowWaveform?id=TRACK_ID` returns

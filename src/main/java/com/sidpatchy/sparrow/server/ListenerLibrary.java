@@ -12,14 +12,22 @@ final class ListenerLibrary {
     static Map<String,?> lifetime(Connection db, String user) throws SQLException {
         var result = one(db,"""
                 WITH counts AS (
-                  SELECT source,guid,count(*) AS n FROM plex_event WHERE listener=? GROUP BY source,guid
+                   SELECT source,coalesce(guid,'event:' || source_id) AS guid,count(*) AS n FROM plex_event WHERE listener=? GROUP BY source,coalesce(guid,'event:' || source_id)
                   UNION ALL
-                  SELECT source,guid,max(play_count) AS n FROM plex_setting WHERE listener=? AND item_type=10 GROUP BY source,guid
+                   SELECT source,coalesce(guid,'setting:' || source_id) AS guid,max(play_count) AS n FROM plex_setting WHERE listener=? AND item_type=10 GROUP BY source,coalesce(guid,'setting:' || source_id)
                 ), tracks AS (SELECT source,guid,max(n) AS n FROM counts GROUP BY source,guid)
                 SELECT (SELECT count(*) FROM listen WHERE listener=?) AS "serverPlays",
                        coalesce((SELECT sum(n) FROM tracks),0) AS "plexPlays",
                        (SELECT count(*) FROM plex_event WHERE listener=? AND played_at IS NOT NULL) AS "datedPlexPlays"
                 """,user,user,user,user);
+        result.putAll(one(db,"""
+                SELECT coalesce(sum(CASE WHEN item_type=10 THEN skips ELSE 0 END),0) AS "plexSkips",
+                coalesce(sum(CASE WHEN rating IS NOT NULL THEN 1 ELSE 0 END),0) AS "plexRatedItems",
+                coalesce(sum(CASE WHEN item_type=10 AND resume_offset>0 THEN 1 ELSE 0 END),0) AS "plexResumeItems"
+                FROM (SELECT item_type,max(skip_count) AS skips,max(rating) AS rating,max(resume_offset) AS resume_offset
+                    FROM plex_setting WHERE listener=? AND item_type IN(8,9,10)
+                    GROUP BY source,coalesce(guid,'setting:' || source_id),item_type) settings
+                """,user));
         return Map.of("listeningStats",result);
     }
 
@@ -43,6 +51,18 @@ final class ListenerLibrary {
                 WHERE listener=? AND track_id=? AND rating IS NOT NULL ORDER BY s.source,s.source_id DESC LIMIT 1
                 """,user,id);
         if (!ratings.isEmpty()) song.put("userRating",Math.round(((Number) ratings.getFirst().get("rating")).floatValue()/2));
+        var skips=one(db,"""
+                SELECT sum(skips) AS "sparrowSkipCount" FROM (
+                    SELECT max(s.skip_count) AS skips FROM plex_setting s JOIN plex_link l ON l.source=s.source AND l.guid=s.guid
+                    WHERE s.listener=? AND l.track_id=? GROUP BY s.source,s.guid
+                ) counts
+                """,user,id);
+        song.putAll(skips);
+        var resume=rows(db,"""
+                SELECT s.resume_offset AS "sparrowResumeOffset" FROM plex_setting s JOIN plex_link l ON l.source=s.source AND l.guid=s.guid
+                WHERE s.listener=? AND l.track_id=? AND s.resume_offset IS NOT NULL ORDER BY s.last_played DESC,s.source_id DESC LIMIT 1
+                """,user,id);
+        if(!resume.isEmpty())song.putAll(resume.getFirst());
         return song;
     }
     static Map<String, ?> review(Connection db, String user, int year) throws SQLException {
