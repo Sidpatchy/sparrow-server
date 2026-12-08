@@ -3740,6 +3740,39 @@ paths:
               preference: {style: form, explode: true}
       responses:
         '200': {$ref: '#/components/responses/SparrowPlayerSettings'}
+  /rest/getSparrowArtistMerge:
+    get:
+      tags: [System]
+      operationId: getSparrowArtistMerge
+      summary: Read an artist's primary identity and merged artists (administrator only).
+      parameters:
+      - {$ref: '#/components/parameters/ClientVersion'}
+      - {$ref: '#/components/parameters/ClientName'}
+      - {$ref: '#/components/parameters/Format'}
+      - {name: id, in: query, required: true, schema: {type: string}}
+      responses:
+        '200': {$ref: '#/components/responses/SparrowArtistMerge'}
+  /rest/setSparrowArtistMerge:
+    post:
+      tags: [System]
+      operationId: setSparrowArtistMerge
+      summary: Merge or separate displayed artist identities without changing original releases (administrator only).
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              allOf:
+              - {$ref: '#/components/schemas/FormAuthentication'}
+              - {$ref: '#/components/schemas/FormOptions'}
+              - type: object
+                required: [id]
+                properties:
+                  id: {type: string, description: Primary artist ID to keep.}
+                  mergeId: {type: string, description: Another primary artist to merge into id.}
+                  separateId: {type: string, description: An artist previously merged into id to separate.}
+      responses:
+        '200': {$ref: '#/components/responses/SparrowArtistMerge'}
   /rest/getSparrowMetadata:
     get:
       tags: [System]
@@ -7338,6 +7371,33 @@ components:
               subsonic-response: {$ref: '#/components/schemas/SparrowPlayerSettingsEnvelope'}
         application/xml:
           schema: {$ref: '#/components/schemas/SparrowPlayerSettingsEnvelope'}
+        application/javascript:
+          schema: {type: string}
+    SparrowArtistMerge:
+      description: Primary artist and its merged identities.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [subsonic-response]
+            properties:
+              subsonic-response:
+                allOf:
+                - oneOf:
+                  - {$ref: '#/components/schemas/Success'}
+                  - {$ref: '#/components/schemas/Failure'}
+                - type: object
+                  properties:
+                    artistMerge:
+                      type: object
+                      required: [artist, mergedArtists]
+                      properties:
+                        artist: {$ref: '#/components/schemas/Artist'}
+                        mergedArtists:
+                          type: array
+                          items: {$ref: '#/components/schemas/Artist'}
+        application/xml:
+          schema: {type: object}
         application/javascript:
           schema: {type: string}
     SparrowMetadata:

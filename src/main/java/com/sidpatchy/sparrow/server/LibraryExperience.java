@@ -33,7 +33,7 @@ final class LibraryExperience {
                         SELECT count(*) AS tracks, count(DISTINCT e.group_id) AS albums,
                           count(DISTINCT g.artist_id) AS artists, count(DISTINCT nullif(t.genre,'')) AS genres
                         FROM track t JOIN edition e ON e.id=t.edition_id
-                        JOIN album_group g ON g.id=e.group_id WHERE t.available=1
+                         JOIN catalog_group g ON g.id=e.group_id WHERE t.available=1
                         """);
         counts.put("playlists", Playlists.list(c, user, null).size());
         return Map.of("libraryOverview", counts);

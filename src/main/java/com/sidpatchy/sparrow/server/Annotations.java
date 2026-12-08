@@ -15,7 +15,7 @@ final class Annotations {
         if (rows(
                         c,
                         "SELECT id FROM track WHERE id=? UNION ALL SELECT id FROM edition WHERE"
-                            + " id=? UNION ALL SELECT id FROM artist WHERE id=?",
+                                + " id=? UNION ALL SELECT id FROM artist WHERE id=?",
                         id,
                         id,
                         id)
@@ -25,13 +25,13 @@ final class Annotations {
     static Map<String, ?> change(Connection c, String method, String user, Context ctx)
             throws SQLException {
         if (method.equals("setRating")) {
-            String id = required(ctx, "id");
+            String id = canonicalItem(c, required(ctx, "id"));
             item(c, id);
             int rating = integer(ctx, "rating", null, 0, 5);
             update(
                     c,
                     "INSERT INTO annotation(listener,item_id,rating) VALUES(?,?,?) ON"
-                        + " CONFLICT(listener,item_id) DO UPDATE SET rating=excluded.rating",
+                            + " CONFLICT(listener,item_id) DO UPDATE SET rating=excluded.rating",
                     user,
                     id,
                     rating);
@@ -40,7 +40,8 @@ final class Annotations {
             for (String field : List.of("id", "albumId", "artistId"))
                 ids.addAll(params(ctx, field));
             if (ids.isEmpty()) throw new ApiError(10, "Missing id, albumId or artistId");
-            for (String id : ids) {
+            for (String requested : ids) {
+                String id = canonicalItem(c, requested);
                 item(c, id);
                 if (method.equals("star"))
                     update(
@@ -55,33 +56,42 @@ final class Annotations {
                 else
                     update(
                             c,
-                            "UPDATE annotation SET starred=NULL WHERE listener=? AND item_id=?",
+                            "UPDATE annotation SET starred=NULL WHERE listener=? AND (item_id=? OR"
+                                + " item_id IN(SELECT id FROM artist_identity WHERE primary_id=?))",
                             user,
+                            id,
                             id);
             }
         }
         return Map.of();
     }
 
+    private static String canonicalItem(Connection c, String id) throws SQLException {
+        var artists = rows(c, "SELECT primary_id FROM artist_identity WHERE id=?", id);
+        return artists.isEmpty() ? id : (String) artists.getFirst().get("primary_id");
+    }
+
     static Map<String, ?> starred(Connection c, String user, boolean legacy) throws SQLException {
         var artists =
                 rows(
                         c,
-                        "SELECT a.id,a.name,s.starred FROM catalog_artist a JOIN annotation s ON"
-                            + " s.item_id=a.id WHERE s.listener=? AND s.starred IS NOT NULL ORDER"
-                            + " BY s.starred DESC",
+                        """
+                        SELECT a.id,a.name,max(s.starred) AS starred FROM catalog_artist a
+                        JOIN artist_identity i ON i.primary_id=a.id JOIN annotation s ON s.item_id=i.id
+                        WHERE s.listener=? AND s.starred IS NOT NULL GROUP BY a.id,a.name ORDER BY starred DESC
+                        """,
                         user);
         var albums =
                 Catalog.editions(
                         c,
                         "WHERE id IN(SELECT item_id FROM annotation WHERE listener=? AND starred IS"
-                            + " NOT NULL) AND \"songCount\">0 ORDER BY name,id",
+                                + " NOT NULL) AND \"songCount\">0 ORDER BY name,id",
                         user);
         var songs =
                 Catalog.songs(
                         c,
                         "WHERE t.available=1 AND t.id IN(SELECT item_id FROM annotation WHERE"
-                            + " listener=? AND starred IS NOT NULL) ORDER BY t.title,t.id",
+                                + " listener=? AND starred IS NOT NULL) ORDER BY t.title,t.id",
                         user);
         return Map.of(
                 legacy ? "starred" : "starred2",
@@ -109,8 +119,21 @@ final class Annotations {
             map.put((String) row.get("item_id"), row);
         }
         for (var row :
-                rows(c, "SELECT item_id,starred,rating FROM annotation WHERE listener=?", user))
-            map.computeIfAbsent((String) row.get("item_id"), unused -> new HashMap<>()).putAll(row);
+                rows(
+                        c,
+                        """
+                        SELECT coalesce(i.primary_id,s.item_id) AS item_id,s.starred,s.rating
+                        FROM annotation s LEFT JOIN artist_identity i ON i.id=s.item_id WHERE s.listener=?
+                        ORDER BY CASE WHEN i.id=i.primary_id THEN 1 ELSE 0 END,s.item_id
+                        """,
+                        user)) {
+            var state = map.computeIfAbsent((String) row.get("item_id"), unused -> new HashMap<>());
+            // Prefer the primary artist's rating; a star on any merged member remains visible.
+            if (row.get("starred") instanceof String starred
+                    && (!(state.get("starred") instanceof String previous)
+                            || starred.compareTo(previous) > 0)) state.put("starred", starred);
+            if (row.containsKey("rating")) state.put("rating", row.get("rating"));
+        }
         return copy(response, map);
     }
 

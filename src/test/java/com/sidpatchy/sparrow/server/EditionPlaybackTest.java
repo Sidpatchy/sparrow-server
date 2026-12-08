@@ -1114,6 +1114,123 @@ class EditionPlaybackTest {
     }
 
     @Test
+    void artistMergePreservesOriginalIdentitiesAcrossRescansAndCanBeSeparated() throws Exception {
+        Path first = Files.createDirectory(root.resolve("first-artist"));
+        Path second = Files.createDirectory(root.resolve("second-artist"));
+        tagged(first.resolve("track.flac"), 1, 1, "Opening");
+        Path bandTrack = second.resolve("track.flac");
+        tagged(bandTrack, 1, 1, "Band opening");
+        var file = AudioFileIO.read(bandTrack.toFile());
+        file.getTag().setField(FieldKey.ARTIST, "Side Band");
+        file.getTag().setField(FieldKey.ALBUM_ARTIST, "Side Band");
+        file.commit();
+        Path guestTrack = second.resolve("guest.flac");
+        tagged(guestTrack, 1, 2, "Guest opening");
+        var guest = AudioFileIO.read(guestTrack.toFile());
+        guest.getTag().setField(FieldKey.ARTIST, "Guest Musician");
+        guest.getTag().setField(FieldKey.ALBUM_ARTIST, "Side Band");
+        guest.commit();
+        byte[] original = Files.readAllBytes(bandTrack);
+        String edition = EditionImporter.scan(db, first, null);
+        String bandEdition = EditionImporter.scan(db, second, null);
+        var album = api("alice", "getAlbum", "id=" + edition).path("album");
+        var band = api("alice", "getAlbum", "id=" + bandEdition).path("album");
+        String primary = album.path("artistId").asText();
+        String alias = band.path("artistId").asText();
+        String group = band.path("sparrowAlbumGroupId").asText();
+        String track = band.at("/song/0/id").asText();
+        assertNotEquals(primary, alias);
+        assertNotEquals(album.path("sparrowAlbumGroupId"), band.path("sparrowAlbumGroupId"));
+        api("alice", "star", "artistId=" + alias);
+        api("alice", "setSparrowPreferredEdition", "id=" + group + "&editionId=" + bandEdition);
+        api("alice", "scrobble", "id=" + track + "&time=1704067200000");
+        var history = db.read(c -> Database.rows(c, "SELECT * FROM listen"));
+        api("alice", "search3", "query=Side%20Band");
+        assertEquals(
+                50,
+                settingsPost("bob", "setSparrowArtistMerge", "id=" + primary + "&mergeId=" + alias)
+                        .at("/error/code")
+                        .asInt());
+        var merged =
+                settingsPost(
+                                "alice",
+                                "setSparrowArtistMerge",
+                                "id=" + primary + "&mergeId=" + alias)
+                        .path("artistMerge");
+        assertEquals(alias, merged.at("/mergedArtists/0/id").asText());
+        assertEquals(primary, api("alice", "getArtist", "id=" + alias).at("/artist/id").asText());
+        assertEquals(
+                2, api("alice", "getArtist", "id=" + primary).at("/artist/albumCount").asInt());
+        assertEquals(
+                2,
+                api("alice", "getSparrowAlbumGroups", "artistId=" + alias)
+                        .at("/albumGroups/group")
+                        .size());
+        assertEquals(
+                1,
+                api("alice", "getSparrowLibraryOverview", "")
+                        .at("/libraryOverview/artists")
+                        .asInt());
+        assertEquals(
+                primary,
+                api("alice", "search3", "query=Side%20Band")
+                        .at("/searchResult3/artist/0/id")
+                        .asText());
+        assertEquals(primary, api("alice", "getStarred2", "").at("/starred2/artist/0/id").asText());
+        assertEquals(primary, api("alice", "getSong", "id=" + track).at("/song/artistId").asText());
+        assertEquals(
+                "Aphrodite's Child",
+                api("alice", "getSong", "id=" + track).at("/song/artist").asText());
+        assertEquals(
+                "Guest Musician",
+                api("alice", "getAlbum", "id=" + bandEdition).at("/album/song/1/artist").asText());
+        EditionImporter.scan(db, second, null);
+        band = api("alice", "getAlbum", "id=" + bandEdition).path("album");
+        assertEquals(primary, band.path("artistId").asText());
+        assertEquals(group, band.path("sparrowAlbumGroupId").asText());
+        assertEquals(track, band.at("/song/0/id").asText());
+        assertArrayEquals(original, Files.readAllBytes(bandTrack));
+        assertEquals(history, db.read(c -> Database.rows(c, "SELECT * FROM listen")));
+        assertEquals(
+                bandEdition,
+                api("alice", "getSparrowAlbumGroup", "id=" + group)
+                        .at("/albumGroup/preferredEditionId")
+                        .asText());
+        assertEquals(
+                "Side Band",
+                db.read(c ->
+                        Database.one(
+                                        c,
+                                        "SELECT a.name FROM artist a JOIN album_group g ON"
+                                                + " g.artist_id=a.id WHERE g.id=?",
+                                        group)
+                                .get("name")));
+        Path newRelease = Files.createDirectory(root.resolve("new-band-release"));
+        Path newTrack = newRelease.resolve("track.flac");
+        tagged(newTrack, 1, 1, "New song");
+        var newFile = AudioFileIO.read(newTrack.toFile());
+        newFile.getTag().setField(FieldKey.ARTIST, "Side Band");
+        newFile.getTag().setField(FieldKey.ALBUM, "New record");
+        newFile.commit();
+        String newEdition = EditionImporter.scan(db, newRelease, null);
+        assertEquals(
+                primary,
+                api("alice", "getAlbum", "id=" + newEdition).at("/album/artistId").asText());
+        settingsPost("alice", "setSparrowArtistMerge", "id=" + primary + "&separateId=" + alias);
+        assertEquals(
+                alias,
+                api("alice", "getAlbum", "id=" + bandEdition).at("/album/artistId").asText());
+        assertEquals(
+                alias, api("alice", "getAlbum", "id=" + newEdition).at("/album/artistId").asText());
+        assertEquals(alias, api("alice", "getStarred2", "").at("/starred2/artist/0/id").asText());
+        assertEquals(
+                2,
+                api("alice", "getSparrowLibraryOverview", "")
+                        .at("/libraryOverview/artists")
+                        .asInt());
+    }
+
+    @Test
     void discoveryIsPublicButLibraryAndWritesRequireAuthentication() throws Exception {
         var discovery =
                 URI.create(

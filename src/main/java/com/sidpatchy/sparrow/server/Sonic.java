@@ -39,7 +39,7 @@ final class Sonic {
                 rows(
                         c,
                         "SELECT id,sonic_features FROM track WHERE available=1 AND sonic_features"
-                            + " IS NOT NULL ORDER BY id")) {
+                                + " IS NOT NULL ORDER BY id")) {
             String id = (String) row.get("id");
             points.put(id, new Point(id, vector(row.get("sonic_features"))));
         }
@@ -128,7 +128,7 @@ final class Sonic {
                         c,
                         """
                         SELECT DISTINCT g.artist_id,t.audio_hash,t.sonic_features FROM track t JOIN edition e ON e.id=t.edition_id
-                        JOIN album_group g ON g.id=e.group_id WHERE t.available=1 AND t.sonic_features IS NOT NULL
+                         JOIN catalog_group g ON g.id=e.group_id WHERE t.available=1 AND t.sonic_features IS NOT NULL
                         """)) {
             String artist = (String) row.get("artist_id");
             double[] features = vector(row.get("sonic_features")),
@@ -150,8 +150,7 @@ final class Sonic {
                         .limit(limit)
                         .toList();
         var result = new ArrayList<Map<String, Object>>();
-        for (var artist : closest)
-            result.add(Catalog.artistSummary(c, artist.getKey()));
+        for (var artist : closest) result.add(Catalog.artistSummary(c, artist.getKey()));
         return result;
     }
 }

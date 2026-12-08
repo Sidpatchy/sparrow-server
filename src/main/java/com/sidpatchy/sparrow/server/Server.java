@@ -170,6 +170,7 @@ final class Server {
                                 "sparrowPlayerSettings",
                                 "sparrowMetadata",
                                 "sparrowOnlineArtwork",
+                                "sparrowArtistMerge",
                                 "sparrowManagement",
                                 "sparrowWebSession"))
                     extensions.add(Map.of("name", name, "versions", List.of(1)));
@@ -241,10 +242,10 @@ final class Server {
                                                         + " artist_id=?"
                                                 : id.startsWith("option:")
                                                         ? "SELECT mime,image FROM artwork_option"
-                                                              + " WHERE id=?"
+                                                                + " WHERE id=?"
                                                         : "SELECT mime,image FROM"
-                                                              + " catalog_edition_art WHERE"
-                                                              + " edition_id=?",
+                                                                + " catalog_edition_art WHERE"
+                                                                + " edition_id=?",
                                         id.contains(":") ? id.split(":", 3)[1] : id));
                 var art =
                         new CoverArt((String) row.get("mime"), (byte[]) row.get("image"))
@@ -298,6 +299,10 @@ final class Server {
                         case "getSparrowMetadata", "setSparrowMetadata" -> {
                             accounts.requireRole(user, "admin");
                             yield MetadataEditor.handle(db, ctx, method.startsWith("set"));
+                        }
+                        case "getSparrowArtistMerge", "setSparrowArtistMerge" -> {
+                            accounts.requireRole(user, "admin");
+                            yield ArtistMerge.handle(db, ctx, method.startsWith("set"));
                         }
                         case "refreshSparrowMetadata" -> {
                             accounts.requireRole(user, "admin");
@@ -510,9 +515,11 @@ final class Server {
                                                         rows(
                                                                 c,
                                                                 "SELECT id,title AS name FROM"
-                                                                        + " catalog_group WHERE"
-                                                                        + " artist_id=? ORDER BY"
-                                                                        + " title,id",
+                                                                    + " catalog_group WHERE"
+                                                                    + " artist_id=(SELECT"
+                                                                    + " primary_id FROM"
+                                                                    + " artist_identity WHERE id=?)"
+                                                                    + " ORDER BY title,id",
                                                                 required(ctx, "artistId")))));
                         case "getSparrowAlbumGroup" ->
                                 db.read(c ->

@@ -94,24 +94,32 @@ final class CatalogSearch implements AutoCloseable {
                         writer,
                         "artist",
                         """
-                        SELECT a.id,a.name FROM catalog_artist a WHERE EXISTS(SELECT 1 FROM album_group g JOIN edition e ON e.group_id=g.id
-                        JOIN track t ON t.edition_id=e.id WHERE t.available=1 AND g.artist_id=a.id) ORDER BY a.id
+                         SELECT i.primary_id,a.name || CASE WHEN a.name<>original.name THEN ' ' || original.name ELSE '' END
+                         FROM artist_identity i JOIN catalog_artist a ON a.id=i.id JOIN artist original ON original.id=i.id
+                         WHERE EXISTS(SELECT 1 FROM catalog_group g JOIN edition e ON e.group_id=g.id
+                         JOIN track t ON t.edition_id=e.id WHERE t.available=1 AND g.artist_id=i.primary_id)
+                         ORDER BY i.primary_id,i.id
                         """);
                 add(
                         db,
                         writer,
                         "album",
                         """
-                        SELECT e.id,g.title || ' ' || a.name || ' ' || e.label FROM catalog_edition e JOIN catalog_group g ON e.group_id=g.id
-                        JOIN catalog_artist a ON a.id=g.artist_id WHERE EXISTS(SELECT 1 FROM track t WHERE t.edition_id=e.id AND t.available=1) ORDER BY e.id
+                         SELECT e.id,g.title || ' ' || a.name ||
+                         CASE WHEN raw_group.artist_id<>g.artist_id THEN ' ' || original.name ELSE '' END || ' ' || e.label
+                         FROM catalog_edition e JOIN catalog_group g ON e.group_id=g.id
+                         JOIN album_group raw_group ON raw_group.id=g.id JOIN artist original ON original.id=raw_group.artist_id
+                         JOIN catalog_artist a ON a.id=g.artist_id WHERE EXISTS(SELECT 1 FROM track t WHERE t.edition_id=e.id AND t.available=1) ORDER BY e.id
                         """);
                 add(
                         db,
                         writer,
                         "song",
                         """
-                        SELECT t.id,t.title || ' ' || t.artist || ' ' || g.title FROM catalog_track t JOIN edition e ON e.id=t.edition_id
-                        JOIN catalog_group g ON g.id=e.group_id WHERE t.available=1 ORDER BY t.id
+                         SELECT t.id,t.title || ' ' || t.artist ||
+                         CASE WHEN t.artist<>raw_track.artist THEN ' ' || raw_track.artist ELSE '' END || ' ' || g.title
+                         FROM catalog_track t JOIN track raw_track ON raw_track.id=t.id JOIN edition e ON e.id=t.edition_id
+                         JOIN catalog_group g ON g.id=e.group_id WHERE t.available=1 ORDER BY t.id
                         """);
             }
             var opened = DirectoryReader.open(next);
@@ -130,13 +138,20 @@ final class CatalogSearch implements AutoCloseable {
         try (var statement = db.createStatement()) {
             statement.setFetchSize(500);
             try (var rows = statement.executeQuery(sql)) {
+                Document doc = null;
+                String previousId = null;
                 while (rows.next()) {
-                    var doc = new Document();
-                    doc.add(new StoredField("id", rows.getString(1)));
-                    doc.add(new StringField("kind", kind, Field.Store.NO));
+                    String id = rows.getString(1);
+                    if (!id.equals(previousId)) {
+                        if (doc != null) writer.addDocument(doc);
+                        doc = new Document();
+                        doc.add(new StoredField("id", id));
+                        doc.add(new StringField("kind", kind, Field.Store.NO));
+                        previousId = id;
+                    }
                     doc.add(new TextField("text", rows.getString(2), Field.Store.NO));
-                    writer.addDocument(doc);
                 }
+                if (doc != null) writer.addDocument(doc);
             }
         }
     }

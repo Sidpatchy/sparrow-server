@@ -328,6 +328,13 @@ Authenticated calls use `u`, `s`, and `t` (hex MD5 of password + salt), `u` and
    Use `artworkOption` or `revertArtwork=true` in `setSparrowMetadata` to select
    or reset a cached choice. `SPARROW_OFFLINE=true` prevents automatic enrichment;
    explicit refreshes and the CLI `enrich [artist|edition ID]` request online data.
+ - **`sparrowArtistMerge` v1:** Administrators can group artist identities under
+   a primary artist (`setSparrowArtistMerge`, POST with `id` and `mergeId`), or
+   separate a previously merged identity (`id` and `separateId`). The catalog
+   presents one artist and discography; original artist IDs, MusicBrainz matches,
+   release groups, tracks and listening history are unchanged. The old artist
+   ID and artist names still resolve in browsing and search. Retrieve merged
+   identities using `getSparrowArtistMerge?id=PRIMARY_ID`.
 - **`sparrowStatistics` v1:** `getSparrowYearInReview?year=2024` returns album,
   artist and track counts in the authenticated listener's UTC year;
   `getSparrowListeningStats` includes undated lifetime counts.

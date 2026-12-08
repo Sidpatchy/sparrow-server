@@ -36,7 +36,12 @@ final class Browsing {
     }
 
     static Map<String, ?> musicDirectory(Connection c, String id) throws SQLException {
-        var artist = rows(c, "SELECT id,name FROM catalog_artist WHERE id=?", id);
+        var artist =
+                rows(
+                        c,
+                        "SELECT id,name FROM catalog_artist WHERE id=(SELECT primary_id FROM"
+                            + " artist_identity WHERE id=?)",
+                        id);
         if (!artist.isEmpty()) {
             var result = artist.getFirst();
             result.put(
@@ -46,7 +51,7 @@ final class Browsing {
                                     c,
                                     "WHERE \"artistId\"=? AND \"songCount\">0 ORDER BY"
                                             + " year,name,id",
-                                    id)));
+                                    result.get("id"))));
             return Map.of("directory", result);
         }
         var album = Catalog.album(c, id);
@@ -83,10 +88,13 @@ final class Browsing {
             if (param(ctx, field) != null) {
                 String column =
                         switch (field) {
-                            case "artist" -> "t.artist";
+                            case "artist" ->
+                                    "t.artist || ' ' || (SELECT artist FROM track WHERE id=t.id)";
                             case "album" -> "g.title";
                             case "title" -> "t.title";
-                            default -> "t.artist || ' ' || g.title || ' ' || t.title";
+                            default ->
+                                    "t.artist || ' ' || (SELECT artist FROM track WHERE id=t.id) ||"
+                                        + " ' ' || g.title || ' ' || t.title";
                         };
                 where.append(" AND lower(").append(column).append(") LIKE lower(?) ESCAPE '!'");
                 args.add(
@@ -106,8 +114,8 @@ final class Browsing {
                                 one(
                                                 c,
                                                 "SELECT count(*) AS n FROM catalog_track t JOIN"
-                                                    + " edition e ON e.id=t.edition_id JOIN"
-                                                    + " catalog_group g ON g.id=e.group_id "
+                                                        + " edition e ON e.id=t.edition_id JOIN"
+                                                        + " catalog_group g ON g.id=e.group_id "
                                                         + where,
                                                 args.toArray())
                                         .get("n"))
@@ -163,9 +171,9 @@ final class Browsing {
                 one(
                                 c,
                                 """
-                                SELECT id AS id FROM artist WHERE id=? UNION ALL
-                                SELECT g.artist_id FROM edition e JOIN album_group g ON g.id=e.group_id WHERE e.id=? UNION ALL
-                                SELECT g.artist_id FROM track t JOIN edition e ON e.id=t.edition_id JOIN album_group g ON g.id=e.group_id WHERE t.id=?
+                                 SELECT primary_id AS id FROM artist_identity WHERE id=? UNION ALL
+                                 SELECT g.artist_id FROM edition e JOIN catalog_group g ON g.id=e.group_id WHERE e.id=? UNION ALL
+                                 SELECT g.artist_id FROM track t JOIN edition e ON e.id=t.edition_id JOIN catalog_group g ON g.id=e.group_id WHERE t.id=?
                                 """,
                                 id,
                                 id,
@@ -208,9 +216,10 @@ final class Browsing {
                             ? (String)
                                     one(
                                                     c,
-                                                    "SELECT id FROM catalog_artist WHERE"
-                                                        + " lower(name)=lower(?) ORDER BY id LIMIT"
-                                                        + " 1",
+                                                    "SELECT i.primary_id AS id FROM catalog_artist"
+                                                        + " a JOIN artist_identity i ON i.id=a.id"
+                                                        + " WHERE lower(a.name)=lower(?) ORDER BY"
+                                                        + " i.primary_id LIMIT 1",
                                                     required(ctx, "artist"))
                                             .get("id")
                             : artistId(c, id);
@@ -230,7 +239,7 @@ final class Browsing {
                 rows(
                         c,
                         """
-                        SELECT t.id FROM track t JOIN edition e ON e.id=t.edition_id JOIN album_group g ON g.id=e.group_id
+                         SELECT t.id FROM track t JOIN edition e ON e.id=t.edition_id JOIN catalog_group g ON g.id=e.group_id
                         WHERE t.available=1 AND t.sonic_features IS NOT NULL AND g.artist_id=? ORDER BY CASE WHEN t.id=? THEN 0 ELSE 1 END,t.id LIMIT 1
                         """,
                         artist,

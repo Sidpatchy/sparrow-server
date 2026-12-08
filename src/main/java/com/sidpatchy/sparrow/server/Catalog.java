@@ -14,7 +14,7 @@ final class Catalog {
                    g.original_year AS "originalReleaseDate",e.edition_year AS "releaseDate",e.release_mbid AS "musicBrainzId",
                     e.group_id,art.cover_id AS "coverArt",coalesce(t.n,0) AS "songCount",coalesce(t.duration,0) AS duration,
                    g.release_types,
-                   (SELECT 'artist:' || artist_id || ':' || revision FROM catalog_artist_art WHERE artist_id=a.id) AS "sparrowArtistCoverArt",
+                   (SELECT 'artist:' || source_artist_id || ':' || revision FROM display_artist_art WHERE artist_id=a.id) AS "sparrowArtistCoverArt",
                    (SELECT min(genre) FROM catalog_track x WHERE x.edition_id=e.id AND x.available=1) AS genre
              FROM catalog_edition e JOIN catalog_group g ON g.id=e.group_id JOIN catalog_artist a ON a.id=g.artist_id
              LEFT JOIN catalog_edition_art art ON art.edition_id=e.id
@@ -39,10 +39,10 @@ final class Catalog {
                         db,
                         """
                         SELECT a.id,a.name,
-                          (SELECT 'artist:' || artist_id || ':' || revision FROM catalog_artist_art WHERE artist_id=a.id) AS "coverArt",
+                           (SELECT 'artist:' || source_artist_id || ':' || revision FROM display_artist_art WHERE artist_id=a.id) AS "coverArt",
                            (SELECT min(t.genre) FROM catalog_track t JOIN edition e ON t.edition_id=e.id
-                           JOIN album_group g ON e.group_id=g.id WHERE g.artist_id=a.id AND t.available=1) AS genre
-                         FROM catalog_artist a WHERE EXISTS(SELECT 1 FROM album_group g
+                            JOIN catalog_group g ON e.group_id=g.id WHERE g.artist_id=a.id AND t.available=1) AS genre
+                          FROM catalog_artist a WHERE EXISTS(SELECT 1 FROM catalog_group g
                         JOIN edition e ON e.group_id=g.id JOIN track t ON t.edition_id=e.id AND t.available=1 WHERE g.artist_id=a.id)
                         ORDER BY lower(a.name),a.id
                         """);
@@ -68,7 +68,7 @@ final class Catalog {
                 editions(
                         db,
                         "WHERE \"artistId\"=? AND \"songCount\">0 ORDER BY year,name,version,id",
-                        id);
+                        artist.get("id"));
         artist.put("albumCount", albums.size());
         artist.put("album", albums);
         return artist;
@@ -78,8 +78,8 @@ final class Catalog {
         return one(
                 db,
                 """
-                SELECT a.id,a.name,(SELECT 'artist:' || artist_id || ':' || revision FROM catalog_artist_art WHERE artist_id=a.id) AS "coverArt"
-                FROM catalog_artist a WHERE a.id=?
+                SELECT a.id,a.name,(SELECT 'artist:' || source_artist_id || ':' || revision FROM display_artist_art WHERE artist_id=a.id) AS "coverArt"
+                FROM catalog_artist a WHERE a.id=(SELECT primary_id FROM artist_identity WHERE id=?)
                 """,
                 id);
     }
