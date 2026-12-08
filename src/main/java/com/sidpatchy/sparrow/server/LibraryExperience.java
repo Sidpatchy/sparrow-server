@@ -1,0 +1,149 @@
+package com.sidpatchy.sparrow.server;
+
+import static com.sidpatchy.sparrow.server.Database.*;
+
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.util.*;
+import java.util.concurrent.Semaphore;
+
+final class LibraryExperience {
+    private static final int BINS = 96;
+    private static final Semaphore DECODERS = new Semaphore(2);
+    private static final Map<String, Map<String, Object>> WAVEFORMS =
+            Collections.synchronizedMap(
+                    new LinkedHashMap<>(128, .75f, true) {
+                        @Override
+                        protected boolean removeEldestEntry(
+                                Map.Entry<String, Map<String, Object>> eldest) {
+                            return size() > 128;
+                        }
+                    });
+
+    static Map<String, ?> overview(Connection c, String user) throws SQLException {
+        var counts =
+                one(
+                        c,
+                        """
+                        SELECT count(*) AS tracks, count(DISTINCT e.group_id) AS albums,
+                          count(DISTINCT g.artist_id) AS artists, count(DISTINCT nullif(t.genre,'')) AS genres
+                        FROM track t JOIN edition e ON e.id=t.edition_id
+                        JOIN album_group g ON g.id=e.group_id WHERE t.available=1
+                        """);
+        counts.put("playlists", Playlists.list(c, user, null).size());
+        return Map.of("libraryOverview", counts);
+    }
+
+    static Map<String, ?> recent(Connection c, String user, int limit) throws SQLException {
+        var events =
+                rows(
+                        c,
+                        """
+                        SELECT * FROM (
+                          SELECT played_at AS "playedAt",title,artist,album,track_id AS "trackId"
+                          FROM listen WHERE listener=?
+                          UNION ALL
+                          SELECT h.played_at AS "playedAt",h.title,h.artist,h.album,l.track_id AS "trackId"
+                          FROM plex_event h LEFT JOIN plex_link l ON l.source=h.source AND l.guid=h.guid
+                          WHERE h.listener=? AND h.played_at IS NOT NULL
+                        ) events ORDER BY "playedAt" DESC LIMIT ?
+                        """,
+                        user,
+                        user,
+                        limit);
+        for (var event : events) {
+            if (event.get("trackId") instanceof String id) {
+                var tracks = Catalog.songs(c, "WHERE t.id=? AND t.available=1", id);
+                if (!tracks.isEmpty()) event.put("track", tracks.getFirst());
+            }
+        }
+        return Map.of("recentPlays", Map.of("play", events));
+    }
+
+    static Map<String, ?> waveform(Database db, String id) throws Exception {
+        var row =
+                db.read(c ->
+                        one(
+                                c,
+                                "SELECT path,sha256,seconds,bytes FROM track WHERE id=? AND"
+                                        + " available=1",
+                                id));
+        String hash = (String) row.get("sha256");
+        Map<String, Object> result = WAVEFORMS.get(hash);
+        if (result == null) {
+            if (!DECODERS.tryAcquire()) throw new Server.ApiError(0, "Waveform generation is busy");
+            try {
+                Path file = Path.of((String) row.get("path"));
+                if (!file.equals(file.toRealPath())
+                        || java.nio.file.Files.size(file)
+                                != ((Number) row.get("bytes")).longValue())
+                    throw new Missing("Track changed; rescan the edition");
+                double[] peaks = new double[BINS];
+                long samples = Math.max(1, ((Number) row.get("seconds")).longValue()) * 1000;
+                long index = 0;
+                Process process =
+                        Audio.ffmpeg(
+                                file,
+                                "-ac",
+                                "1",
+                                "-ar",
+                                "1000",
+                                "-c:a",
+                                "pcm_s16le",
+                                "-f",
+                                "s16le",
+                                "pipe:1");
+                try (var input = process.getInputStream()) {
+                    byte[] buffer = new byte[8192];
+                    int size;
+                    while ((size = input.readNBytes(buffer, 0, buffer.length)) > 0) {
+                        var bytes = ByteBuffer.wrap(buffer, 0, size).order(ByteOrder.LITTLE_ENDIAN);
+                        while (bytes.remaining() >= 2) {
+                            int bin = (int) Math.min(BINS - 1, index++ * BINS / samples);
+                            peaks[bin] =
+                                    Math.max(peaks[bin], Math.abs((int) bytes.getShort()) / 32768d);
+                        }
+                    }
+                    if (process.waitFor() != 0 || index == 0)
+                        throw new Missing("Waveform unavailable");
+                } finally {
+                    process.destroyForcibly();
+                }
+                double max = Math.max(1e-6, Arrays.stream(peaks).max().orElse(1));
+                result = new LinkedHashMap<>();
+                result.put("peak", Arrays.stream(peaks).map(peak -> peak / max).boxed().toList());
+                var probe =
+                        new ProcessBuilder(
+                                        "ffprobe",
+                                        "-v",
+                                        "error",
+                                        "-protocol_whitelist",
+                                        "file,pipe",
+                                        "-select_streams",
+                                        "a:0",
+                                        "-show_entries",
+                                        "stream=sample_rate,bits_per_raw_sample,bits_per_sample",
+                                        "-of",
+                                        "json",
+                                        file.toString())
+                                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                                .start();
+                var stream = Responses.JSON.readTree(Audio.output(probe)).path("streams").path(0);
+                int rate = stream.path("sample_rate").asInt();
+                int bits =
+                        Math.max(
+                                stream.path("bits_per_raw_sample").asInt(),
+                                stream.path("bits_per_sample").asInt());
+                if (rate > 0) result.put("samplingRate", rate);
+                if (bits > 0) result.put("bitDepth", bits);
+                WAVEFORMS.put(hash, result);
+            } finally {
+                DECODERS.release();
+            }
+        }
+        return Map.of("waveform", result);
+    }
+}

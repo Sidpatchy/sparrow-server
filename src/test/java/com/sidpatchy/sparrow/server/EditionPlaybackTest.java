@@ -1,0 +1,786 @@
+package com.sidpatchy.sparrow.server;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import com.fasterxml.jackson.databind.JsonNode;
+
+import io.javalin.Javalin;
+
+import org.jaudiotagger.audio.AudioFileIO;
+import org.jaudiotagger.tag.FieldKey;
+import org.jaudiotagger.tag.flac.FlacTag;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.sql.SQLException;
+import java.util.Base64;
+import java.util.HexFormat;
+import java.util.Map;
+
+class EditionPlaybackTest {
+    // One FLAC frame of mono silence. Tests write real Vorbis comments before importing.
+    private static final String FLAC =
+            "ZkxhQwAAACIBkAGQAAANAAANAfQA8AAAAZBrQxvy2nyTErPlwh5n9lkbhAAALAwAAABMYXZmNjMuMS4xMDIBAAAAFAAAAGVuY29kZXI9TGF2ZjYzLjEuMTAy//h0CAABjyQAAAB9Xw==";
+    @TempDir Path root;
+    private Database db;
+    private Javalin server;
+    private String pgUrl, pgSchema;
+    private final HttpClient client = HttpClient.newHttpClient();
+
+    @BeforeEach
+    void start() throws Exception {
+        pgUrl = System.getenv("SPARROW_TEST_POSTGRES_URL");
+        if (pgUrl == null) db = new Database(root.resolve("sparrow.db"));
+        else {
+            pgSchema = "sparrow_test_" + java.util.UUID.randomUUID().toString().replace("-", "");
+            try (var c = java.sql.DriverManager.getConnection(pgUrl);
+                    var s = c.createStatement()) {
+                s.executeUpdate("CREATE SCHEMA " + pgSchema);
+            }
+            db =
+                    new Database(
+                            pgUrl
+                                    + (pgUrl.contains("?") ? "&" : "?")
+                                    + "currentSchema="
+                                    + pgSchema);
+        }
+        server = new Server(db, Map.of("alice", "first", "bob", "second")).start("127.0.0.1", 0);
+    }
+
+    @AfterEach
+    void stop() throws SQLException {
+        if (server != null) server.stop();
+        if (pgSchema != null)
+            try (var c = java.sql.DriverManager.getConnection(pgUrl);
+                    var s = c.createStatement()) {
+                s.executeUpdate("DROP SCHEMA " + pgSchema + " CASCADE");
+            }
+    }
+
+    @Test
+    void fiveEditionsOneDiscographyAndIndependentPreferences() throws Exception {
+        String preferred = null;
+        for (int i = 0; i < 5; i++) {
+            Path dir = Files.createDirectory(root.resolve("edition-" + i));
+            tagged(dir.resolve("b.flac"), 2, 1, "Disc two");
+            tagged(dir.resolve("a.flac"), 1, 2, "Disc one");
+            preferred = EditionImporter.scan(db, dir, "Edition " + i);
+        }
+        var artist = api("alice", "getArtists", "").at("/artists/index/0/artist/0/id").asText();
+        var albums = api("alice", "getArtist", "id=" + artist).at("/artist/album");
+        assertEquals(5, albums.size());
+        var groups =
+                api("alice", "getSparrowAlbumGroups", "artistId=" + artist)
+                        .at("/albumGroups/group");
+        assertEquals(1, groups.size());
+        String group = "id=" + groups.get(0).get("id").asText();
+        String defaultEdition =
+                api("bob", "getSparrowAlbumGroup", group)
+                        .at("/albumGroup/resolvedEditionId")
+                        .asText();
+        assertNotEquals(preferred, defaultEdition);
+
+        api("alice", "setSparrowPreferredEdition", group + "&editionId=" + preferred);
+        var view = api("alice", "getSparrowAlbumGroup", group).get("albumGroup");
+        assertEquals(5, view.get("edition").size());
+        assertEquals(preferred, view.get("resolvedEditionId").asText());
+        var overview = api("alice", "getSparrowLibraryOverview", "").get("libraryOverview");
+        assertEquals(1, overview.get("albums").asInt());
+        assertEquals(10, overview.get("tracks").asInt());
+        assertEquals(1, overview.get("artists").asInt());
+        var waveform =
+                api("alice", "getSparrowWaveform", "id=" + view.at("/album/song/0/id").asText())
+                        .get("waveform");
+        assertEquals(96, waveform.get("peak").size());
+        assertTrue(waveform.get("samplingRate").asInt() > 0);
+        assertEquals("Disc one", view.at("/album/song/0/title").asText());
+        assertEquals("Disc two", view.at("/album/song/1/title").asText());
+        assertEquals(1972, view.at("/album/year").asInt());
+        assertEquals(1972, view.at("/album/originalReleaseDate/year").asInt());
+        assertEquals(2024, view.at("/album/releaseDate/year").asInt());
+        assertEquals(
+                defaultEdition,
+                api("bob", "getSparrowAlbumGroup", group)
+                        .at("/albumGroup/resolvedEditionId")
+                        .asText());
+        assertEquals(
+                5,
+                api("alice", "getAlbumList2", "type=byYear&fromYear=1972&toYear=1972")
+                        .at("/albumList2/album")
+                        .size());
+        assertEquals(
+                0,
+                api("alice", "getAlbumList2", "type=byYear&fromYear=2024&toYear=2024")
+                        .at("/albumList2/album")
+                        .size());
+
+        Path dir = root.resolve("edition-4");
+        Files.delete(dir.resolve("a.flac"));
+        Files.delete(dir.resolve("b.flac"));
+        EditionImporter.scan(db, dir, null);
+        var fallback = api("alice", "getSparrowAlbumGroup", group).get("albumGroup");
+        assertEquals(preferred, fallback.get("preferredEditionId").asText());
+        assertEquals(defaultEdition, fallback.get("resolvedEditionId").asText());
+    }
+
+    @Test
+    void historySurvivesRenameReplacementAndBackup() throws Exception {
+        Path dir = Files.createDirectory(root.resolve("edition"));
+        Path path = dir.resolve("01.flac");
+        tagged(path, 1, 1, "Original");
+        String edition = EditionImporter.scan(db, dir, "My reissue");
+        String track = api("alice", "getAlbum", "id=" + edition).at("/album/song/0/id").asText();
+        String play = "id=" + track + "&time=1704067200000";
+        api("alice", "scrobble", play + "&submission=false");
+        assertEquals(
+                0,
+                api("alice", "getSparrowYearInReview", "year=2024")
+                        .at("/yearInReview/album")
+                        .size());
+        api("alice", "scrobble", play);
+        api("alice", "scrobble", play);
+        assertEquals(1, api("alice", "getSparrowRecentPlays", "").at("/recentPlays/play").size());
+        assertEquals(0, api("bob", "getSparrowRecentPlays", "").at("/recentPlays/play").size());
+
+        Path renamed = Files.move(path, dir.resolve("renamed.flac"));
+        EditionImporter.scan(db, dir, null);
+        assertEquals(
+                track, api("alice", "getAlbum", "id=" + edition).at("/album/song/0/id").asText());
+        var stream =
+                client.send(
+                        HttpRequest.newBuilder(uri("alice", "stream", "id=" + track)).build(),
+                        HttpResponse.BodyHandlers.ofByteArray());
+        assertArrayEquals(Files.readAllBytes(renamed), stream.body());
+        var downloaded =
+                client.send(
+                        HttpRequest.newBuilder(uri("alice", "download", "id=" + track)).build(),
+                        HttpResponse.BodyHandlers.ofByteArray());
+        assertArrayEquals(stream.body(), downloaded.body());
+        var partial =
+                client.send(
+                        HttpRequest.newBuilder(uri("alice", "stream", "id=" + track))
+                                .header("Range", "bytes=0-31")
+                                .build(),
+                        HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals(206, partial.statusCode());
+        assertEquals(
+                "bytes 0-31/" + stream.body().length,
+                partial.headers().firstValue("Content-Range").orElseThrow());
+        assertArrayEquals(java.util.Arrays.copyOf(stream.body(), 32), partial.body());
+
+        Path moved = Files.move(dir, root.resolve("moved"));
+        EditionImporter.scan(db, moved, null, edition);
+        assertEquals(
+                track, api("alice", "getAlbum", "id=" + edition).at("/album/song/0/id").asText());
+        tagged(moved.resolve("renamed.flac"), 1, 1, "Replacement");
+        EditionImporter.scan(db, moved, null);
+        assertEquals(
+                track, api("alice", "getAlbum", "id=" + edition).at("/album/song/0/id").asText());
+        assertEquals(
+                "Replacement", api("alice", "getSong", "id=" + track).at("/song/title").asText());
+        var replace =
+                new ProcessBuilder(
+                                "ffmpeg",
+                                "-loglevel",
+                                "error",
+                                "-y",
+                                "-f",
+                                "lavfi",
+                                "-i",
+                                "sine=duration=0.2",
+                                "-metadata",
+                                "album=666",
+                                moved.resolve("renamed.flac").toString())
+                        .inheritIO()
+                        .start();
+        assertEquals(0, replace.waitFor());
+        EditionImporter.scan(db, moved, null);
+        assertNotEquals(
+                track, api("alice", "getAlbum", "id=" + edition).at("/album/song/0/id").asText());
+        assertEquals(
+                1,
+                api("alice", "getSparrowYearInReview", "year=2024")
+                        .at("/yearInReview/album/0/plays")
+                        .asInt());
+        assertEquals(
+                0,
+                api("bob", "getSparrowYearInReview", "year=2024").at("/yearInReview/album").size());
+
+        Path backup = root.resolve("backup.sqlite");
+        db.exportSnapshot(backup);
+        assertThrows(
+                java.nio.file.FileAlreadyExistsException.class, () -> db.exportSnapshot(backup));
+        Path destination = root.resolve("restored.sqlite");
+        Database.copySnapshot(backup, destination);
+        assertThrows(
+                java.nio.file.FileAlreadyExistsException.class,
+                () -> Database.copySnapshot(backup, destination));
+        Database restored = new Database(destination);
+        var listens = restored.read(c -> Database.rows(c, "SELECT * FROM listen"));
+        assertEquals(1, listens.size());
+        assertEquals(track, listens.getFirst().get("track_id"));
+        assertEquals("Original", listens.getFirst().get("title"));
+        assertThrows(
+                SQLException.class,
+                () -> restored.write(c -> Database.update(c, "DELETE FROM listen")));
+        assertThrows(
+                SQLException.class,
+                () -> restored.write(c -> Database.update(c, "UPDATE listen SET listener='bob'")));
+    }
+
+    @Test
+    void searchRebuildsAndGuestDjReturnsAConcreteAlbum() throws Exception {
+        var first = Files.createDirectory(root.resolve("first"));
+        tagged(first.resolve("01.flac"), 1, 1, "Opening");
+        var id = EditionImporter.scan(db, first, "First");
+        var seed = api("alice", "getAlbum", "id=" + id).at("/album/song/0/id").asText();
+        assertEquals(1, api("alice", "search3", "query=aphrod").at("/searchResult3/album").size());
+        var other = Files.createDirectory(root.resolve("other"));
+        var file = other.resolve("01.flac");
+        tagged(file, 1, 1, "Other opening");
+        var audio = AudioFileIO.read(file.toFile());
+        audio.getTag().setField(FieldKey.ALBUM, "Other album");
+        audio.commit();
+        javax.imageio.ImageIO.write(
+                new java.awt.image.BufferedImage(16, 16, java.awt.image.BufferedImage.TYPE_INT_RGB),
+                "png",
+                other.resolve("cover.png").toFile());
+        String next = EditionImporter.scan(db, other, "Other edition");
+        assertEquals(2, api("alice", "search3", "query=aphrod").at("/searchResult3/album").size());
+        assertEquals(
+                next,
+                api("alice", "search3", "query=other&songCount=0")
+                        .at("/searchResult3/album/0/id")
+                        .asText());
+        var dj = api("alice", "getSparrowGuestDJ", "id=" + seed).at("/guestDJ/album");
+        assertEquals(next, dj.get("id").asText());
+        String end = dj.at("/song/0/id").asText();
+        assertEquals(
+                end,
+                api("alice", "getSonicSimilarTracks", "id=" + seed)
+                        .at("/sonicMatch/0/entry/id")
+                        .asText());
+        assertEquals(
+                end,
+                api("alice", "findSonicPath", "startSongId=" + seed + "&endSongId=" + end)
+                        .at("/sonicMatch/1/entry/id")
+                        .asText());
+        var art =
+                client.send(
+                        HttpRequest.newBuilder(
+                                        uri(
+                                                "alice",
+                                                "getCoverArt",
+                                                "size=8&id=" + dj.get("coverArt").asText()))
+                                .build(),
+                        HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals(
+                8,
+                javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(art.body()))
+                        .getWidth());
+        var transcoded =
+                client.send(
+                        HttpRequest.newBuilder(uri("alice", "stream", "format=mp3&id=" + seed))
+                                .build(),
+                        HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals("audio/mpeg", transcoded.headers().firstValue("content-type").orElseThrow());
+        assertTrue(transcoded.body().length > 64);
+    }
+
+    @Test
+    void musicCompatibilityEndpointsAndUserIsolation() throws Exception {
+        Path folder = Files.createDirectory(root.resolve("metadata"));
+        Path first = folder.resolve("01.flac"), second = folder.resolve("02.flac");
+        tagged(first, 1, 1, "Opening");
+        tagged(second, 1, 2, "Finale");
+        var file = AudioFileIO.read(first.toFile());
+        file.getTag().setField(FieldKey.GENRE, "Rock");
+        file.getTag().setField(FieldKey.LYRICS, "First line\nSecond line");
+        file.commit();
+        Files.writeString(
+                folder.resolve("01.lrc"),
+                "[00:00.00]<00:00.00>첫 <00:00.25>line\n[00:01.00]Second line");
+        Files.writeString(folder.resolve("01.ko.translation.lrc"), "[00:00.00]번역");
+        String album = EditionImporter.scan(db, folder, "Version");
+        var detail = api("alice", "getAlbum", "id=" + album).get("album");
+        String a = detail.at("/song/0/id").asText(),
+                b = detail.at("/song/1/id").asText(),
+                artist = detail.get("artistId").asText();
+        assertEquals(1, api("alice", "getGenres", "").at("/genres/genre/0/songCount").asInt());
+        assertEquals(
+                a,
+                api("alice", "getSongsByGenre", "genre=Rock")
+                        .at("/songsByGenre/song/0/id")
+                        .asText());
+        assertEquals(
+                a,
+                api("alice", "getRandomSongs", "genre=Rock").at("/randomSongs/song/0/id").asText());
+        assertEquals(
+                2, api("alice", "getMusicDirectory", "id=" + album).at("/directory/child").size());
+        assertTrue(
+                api("alice", "getMusicDirectory", "id=" + artist)
+                        .at("/directory/child/0/isDir")
+                        .asBoolean());
+        assertEquals(
+                artist, api("alice", "getIndexes", "").at("/indexes/index/0/artist/0/id").asText());
+        assertEquals(2, api("alice", "search", "album=666").at("/searchResult/totalHits").asInt());
+        assertTrue(
+                api("alice", "search2", "query=666")
+                        .at("/searchResult2/album/0/isDir")
+                        .asBoolean());
+        assertEquals(
+                1,
+                api("alice", "getAlbumList", "type=byGenre&genre=Rock")
+                        .at("/albumList/album")
+                        .size());
+        assertEquals(
+                2,
+                api("alice", "getLyricsBySongId", "id=" + a)
+                        .at("/lyricsList/structuredLyrics")
+                        .size());
+        var lyrics =
+                api("alice", "getLyricsBySongId", "id=" + a + "&enhanced=true")
+                        .at("/lyricsList/structuredLyrics");
+        assertEquals(3, lyrics.size());
+        assertEquals("첫 line", lyrics.at("/0/cueLine/0/value").asText());
+        assertEquals(4, lyrics.at("/0/cueLine/0/cue/1/byteStart").asInt());
+        assertEquals("translation", lyrics.get(2).get("kind").asText());
+        assertEquals(
+                "First line\nSecond line",
+                api("alice", "getLyrics", "title=Opening").at("/lyrics/value").asText());
+        api("alice", "star", "id=" + a + "&albumId=" + album + "&artistId=" + artist);
+        api("alice", "setRating", "id=" + album + "&rating=4");
+        assertEquals(4, api("alice", "getAlbum", "id=" + album).at("/album/userRating").asInt());
+        assertEquals(
+                1, api("alice", "getAlbumList2", "type=highest").at("/albumList2/album").size());
+        assertEquals(a, api("alice", "getStarred2", "").at("/starred2/song/0/id").asText());
+        assertEquals(0, api("bob", "getStarred2", "").at("/starred2/song").size());
+        api("alice", "unstar", "id=" + a);
+        assertEquals(0, api("alice", "getStarred", "").at("/starred/song").size());
+
+        String list =
+                api(
+                                "alice",
+                                "createPlaylist",
+                                "name=Favorites&songId=" + a + "&songId=" + b + "&songId=" + a)
+                        .at("/playlist/id")
+                        .asText();
+        api(
+                "alice",
+                "updatePlaylist",
+                "playlistId=" + list + "&public=true&songIndexToRemove=1&songIdToAdd=" + b);
+        var playlist = api("bob", "getPlaylist", "id=" + list).get("playlist");
+        assertEquals(a, playlist.at("/entry/1/id").asText());
+        assertEquals(b, playlist.at("/entry/2/id").asText());
+        assertTrue(playlist.get("readonly").asBoolean());
+        var denial =
+                client.send(
+                        HttpRequest.newBuilder(uri("bob", "deletePlaylist", "id=" + list)).build(),
+                        HttpResponse.BodyHandlers.ofString());
+        var failure = Responses.JSON.readTree(denial.body());
+        ApiContract.validate("deletePlaylist", "get", failure);
+        assertEquals(50, failure.at("/subsonic-response/error/code").asInt());
+
+        api(
+                "alice",
+                "savePlayQueueByIndex",
+                "id=" + a + "&id=" + b + "&id=" + a + "&currentIndex=2&position=123");
+        assertEquals(
+                2,
+                api("alice", "getPlayQueueByIndex", "")
+                        .at("/playQueueByIndex/currentIndex")
+                        .asInt());
+        assertEquals(a, api("alice", "getPlayQueue", "").at("/playQueue/current").asText());
+        assertEquals(0, api("bob", "getPlayQueue", "").at("/playQueue/entry").size());
+        api("alice", "createBookmark", "id=" + a + "&position=42&comment=Test");
+        assertEquals(
+                42, api("alice", "getBookmarks", "").at("/bookmarks/bookmark/0/position").asInt());
+        assertEquals(0, api("bob", "getBookmarks", "").at("/bookmarks/bookmark").size());
+        api("alice", "deleteBookmark", "id=" + a);
+        api("alice", "savePlayQueue", "");
+        assertEquals(
+                0, api("alice", "getPlayQueueByIndex", "").at("/playQueueByIndex/entry").size());
+        api(
+                "alice",
+                "reportPlayback",
+                "mediaType=song&mediaId=" + a + "&state=starting&positionMs=0&ignoreScrobble=true");
+        assertEquals(
+                "starting",
+                api("alice", "getNowPlaying", "").at("/nowPlaying/entry/0/state").asText());
+        api(
+                "alice",
+                "reportPlayback",
+                "mediaType=song&mediaId=" + a + "&state=stopped&positionMs=0&ignoreScrobble=true");
+        assertEquals(0, api("alice", "getNowPlaying", "").at("/nowPlaying/entry").size());
+        assertTrue(api("alice", "getUser", "username=alice").at("/user/adminRole").asBoolean());
+        assertFalse(api("bob", "getUser", "username=bob").at("/user/adminRole").asBoolean());
+        api("alice", "createUser", "username=newuser&password=secret123&email=new%40example.test");
+        assertEquals(3, api("alice", "getUsers", "").at("/users/user").size());
+        api("alice", "deleteUser", "username=newuser");
+        assertEquals(2, api("alice", "getUsers", "").at("/users/user").size());
+        String key = Accounts.createKey(db, "alice", "test");
+        URI tokenUri =
+                URI.create(
+                        "http://127.0.0.1:"
+                                + server.port()
+                                + "/rest/tokenInfo?f=json&apiKey="
+                                + key);
+        var token =
+                Responses.JSON.readTree(
+                        client.send(
+                                        HttpRequest.newBuilder(tokenUri).build(),
+                                        HttpResponse.BodyHandlers.ofString())
+                                .body());
+        ApiContract.validate("tokenInfo", "get", token);
+        assertEquals("alice", token.at("/subsonic-response/tokenInfo/username").asText());
+        api(
+                "alice",
+                "createInternetRadioStation",
+                "name=Radio&streamUrl=https%3A%2F%2Fexample.test%2Flive");
+        var station =
+                api("bob", "getInternetRadioStations", "")
+                        .at("/internetRadioStations/internetRadioStation/0/id")
+                        .asText();
+        api("alice", "deleteInternetRadioStation", "id=" + station);
+        api("alice", "addChatMessage", "message=hello");
+        assertEquals(
+                "hello",
+                api("bob", "getChatMessages", "")
+                        .at("/chatMessages/chatMessage/0/message")
+                        .asText());
+        var share = api("alice", "createShare", "id=" + album).at("/shares/share/0");
+        var shared =
+                client.send(
+                        HttpRequest.newBuilder(URI.create(share.get("url").asText())).build(),
+                        HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, shared.statusCode());
+        assertTrue(shared.body().startsWith("#EXTM3U"));
+        api("alice", "deleteShare", "id=" + share.get("id").asText());
+        api("alice", "deletePlaylist", "id=" + list);
+        assertEquals(0, api("alice", "getPlaylists", "").at("/playlists/playlist").size());
+        assertTrue(api("alice", "getScanStatus", "").at("/scanStatus/count").asInt() >= 2);
+    }
+
+    @Test
+    void clientProfileNegotiatesAndStreamsAudio() throws Exception {
+        Path dir = Files.createDirectory(root.resolve("transcode"));
+        tagged(dir.resolve("01.flac"), 1, 1, "Opening");
+        String album = EditionImporter.scan(db, dir, null);
+        String track = api("alice", "getAlbum", "id=" + album).at("/album/song/0/id").asText();
+        String payload =
+                """
+                {"name":"test","platform":"test","directPlayProfiles":[{"containers":["mp3"],"audioCodecs":["mp3"],"protocols":["http"]}],
+                 "transcodingProfiles":[{"container":"mp3","audioCodec":"mp3","protocol":"http","maxAudioChannels":2}]}
+                """;
+        var reply =
+                client.send(
+                        HttpRequest.newBuilder(
+                                        uri(
+                                                "alice",
+                                                "getTranscodeDecision",
+                                                "mediaType=song&mediaId=" + track))
+                                .header("Content-Type", "application/json")
+                                .POST(HttpRequest.BodyPublishers.ofString(payload))
+                                .build(),
+                        HttpResponse.BodyHandlers.ofString());
+        var envelope = Responses.JSON.readTree(reply.body());
+        ApiContract.validate("getTranscodeDecision", "post", envelope);
+        var decision = envelope.at("/subsonic-response/transcodeDecision");
+        assertTrue(decision.get("canTranscode").asBoolean(), reply.body());
+        assertFalse(decision.get("canDirectPlay").asBoolean());
+        var audio =
+                client.send(
+                        HttpRequest.newBuilder(
+                                        uri(
+                                                "alice",
+                                                "getTranscodeStream",
+                                                "mediaType=song&mediaId="
+                                                        + track
+                                                        + "&transcodeParams="
+                                                        + decision.get("transcodeParams").asText()))
+                                .build(),
+                        HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals("audio/mpeg", audio.headers().firstValue("content-type").orElseThrow());
+        assertTrue(audio.body().length > 64);
+        URI hls = uri("alice", "hls.m3u8", "id=" + track + "&bitRate=64&bitRate=128");
+        var manifest =
+                client.send(
+                        HttpRequest.newBuilder(hls).build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, manifest.statusCode());
+        var variants = manifest.body().lines().filter(line -> line.startsWith("hls/")).toList();
+        assertEquals(2, variants.size(), manifest.body());
+        URI variant = hls.resolve(variants.getFirst());
+        var index =
+                client.send(
+                        HttpRequest.newBuilder(variant).build(),
+                        HttpResponse.BodyHandlers.ofString());
+        assertTrue(index.body().contains("#EXT-X-ENDLIST"));
+        String segment =
+                index.body().lines().filter(line -> line.endsWith(".ts")).findFirst().orElseThrow();
+        var chunk =
+                client.send(
+                        HttpRequest.newBuilder(variant.resolve(segment)).build(),
+                        HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals(200, chunk.statusCode());
+        assertTrue(chunk.body().length > 188);
+    }
+
+    @Test
+    void podcastManagementStreamsAndKeepsHistoryAfterDeletion() throws Exception {
+        var feed =
+                com.sun.net.httpserver.HttpServer.create(
+                        new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        byte[] source = Base64.getDecoder().decode(FLAC);
+        feed.createContext(
+                "/audio.flac",
+                request -> {
+                    request.sendResponseHeaders(200, source.length);
+                    try (var out = request.getResponseBody()) {
+                        out.write(source);
+                    }
+                });
+        feed.createContext(
+                "/rss",
+                request -> {
+                    String url = "http://127.0.0.1:" + feed.getAddress().getPort() + "/audio.flac";
+                    byte[] xml =
+                            ("<rss version=\"2.0\"><channel><title>Fixture"
+                                 + " channel</title><description>Example</description><item><title>Fixture"
+                                 + " episode</title><guid>unique</guid><enclosure url=\""
+                                            + url
+                                            + "\" type=\"audio/flac\"/></item></channel></rss>")
+                                    .getBytes(StandardCharsets.UTF_8);
+                    request.sendResponseHeaders(200, xml.length);
+                    try (var out = request.getResponseBody()) {
+                        out.write(xml);
+                    }
+                });
+        feed.start();
+        try {
+            String url =
+                    java.net.URLEncoder.encode(
+                            "http://127.0.0.1:" + feed.getAddress().getPort() + "/rss",
+                            StandardCharsets.UTF_8);
+            api("alice", "createPodcastChannel", "url=" + url);
+            var channel = api("alice", "getPodcasts", "").at("/podcasts/channel/0");
+            String episode = channel.at("/episode/0/id").asText();
+            api("alice", "refreshPodcasts", "");
+            assertEquals(
+                    episode,
+                    api("alice", "getPodcasts", "")
+                            .at("/podcasts/channel/0/episode/0/id")
+                            .asText());
+            api("alice", "downloadPodcastEpisode", "id=" + episode);
+            assertEquals(
+                    "completed",
+                    api("alice", "getPodcastEpisode", "id=" + episode)
+                            .at("/podcastEpisode/status")
+                            .asText());
+            var stream =
+                    client.send(
+                            HttpRequest.newBuilder(uri("alice", "stream", "id=" + episode)).build(),
+                            HttpResponse.BodyHandlers.ofByteArray());
+            assertArrayEquals(source, stream.body());
+            api("alice", "scrobble", "id=" + episode + "&time=1704067200000");
+            api("alice", "scrobble", "id=" + episode + "&time=1704067200000");
+            api("alice", "deletePodcastEpisode", "id=" + episode);
+            api("alice", "deletePodcastChannel", "id=" + channel.get("id").asText());
+            assertEquals(0, api("alice", "getPodcasts", "").at("/podcasts/channel").size());
+            assertEquals(1, db.read(c -> Database.rows(c, "SELECT * FROM podcast_listen")).size());
+            assertThrows(
+                    SQLException.class,
+                    () -> db.write(c -> Database.update(c, "DELETE FROM podcast_listen")));
+        } finally {
+            feed.stop(0);
+        }
+    }
+
+    @Test
+    void libraryRootsAreAdministratorManagedAndBackedUp() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(System.getenv("SPARROW_MUSIC_ROOTS") == null);
+        Path library = Files.createDirectory(root.resolve("library"));
+        Path album = Files.createDirectory(library.resolve("album"));
+        tagged(album.resolve("01.flac"), 1, 1, "Discovered");
+        assertEquals(
+                0,
+                api("alice", "getSparrowLibrarySettings", "").at("/librarySettings/roots").size());
+        String encoded = java.net.URLEncoder.encode(library.toString(), StandardCharsets.UTF_8);
+        for (String user : java.util.List.of("bob", "alice")) {
+            var post = uri(user, "setSparrowLibrarySettings", "root=" + encoded);
+            var response =
+                    client.send(
+                            HttpRequest.newBuilder(URI.create(post.toString().split("\\?")[0]))
+                                    .header("Content-Type", "application/x-www-form-urlencoded")
+                                    .POST(HttpRequest.BodyPublishers.ofString(post.getRawQuery()))
+                                    .build(),
+                            HttpResponse.BodyHandlers.ofString());
+            var body = Responses.JSON.readTree(response.body());
+            ApiContract.validate("setSparrowLibrarySettings", "post", body);
+            if (user.equals("bob")) {
+                assertEquals(50, body.at("/subsonic-response/error/code").asInt());
+            } else {
+                assertEquals(
+                        library.toRealPath().toString(),
+                        body.at("/subsonic-response/librarySettings/roots/0").asText());
+            }
+        }
+        api("alice", "startScan", "");
+        long deadline = System.nanoTime() + java.time.Duration.ofSeconds(30).toNanos();
+        while (api("alice", "getScanStatus", "").at("/scanStatus/scanning").asBoolean()) {
+            assertTrue(System.nanoTime() < deadline, "Scan did not finish");
+            Thread.sleep(100);
+        }
+        assertEquals(
+                1, api("alice", "getAlbumList2", "type=newest").at("/albumList2/album").size());
+        Path snapshot = root.resolve("library-settings.sqlite");
+        db.exportSnapshot(snapshot);
+        assertEquals(
+                new LibraryScan(db).settings(), new LibraryScan(new Database(snapshot)).settings());
+    }
+
+    @Test
+    void discoveryIsPublicButLibraryAndWritesRequireAuthentication() throws Exception {
+        var discovery =
+                URI.create(
+                        "http://127.0.0.1:"
+                                + server.port()
+                                + "/rest/getOpenSubsonicExtensions.view");
+        var xml =
+                client.send(
+                                HttpRequest.newBuilder(discovery).build(),
+                                HttpResponse.BodyHandlers.ofString())
+                        .body();
+        assertTrue(xml.contains("xmlns=\"http://subsonic.org/restapi\""));
+        assertTrue(xml.contains("name=\"sparrowEditions\""));
+        var bad =
+                URI.create(
+                        "http://127.0.0.1:"
+                                + server.port()
+                                + "/rest/getArtists?f=json&u=alice&t=bad&s=salt");
+        var response =
+                client.send(
+                        HttpRequest.newBuilder(bad).build(), HttpResponse.BodyHandlers.ofString());
+        var body = Responses.JSON.readTree(response.body());
+        ApiContract.validate("getArtists", "get", body);
+        assertEquals(40, body.at("/subsonic-response/error/code").asInt());
+        var documentation = URI.create("http://127.0.0.1:" + server.port() + "/openapi.yaml");
+        var spec =
+                client.send(
+                        HttpRequest.newBuilder(documentation).build(),
+                        HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals(200, spec.statusCode());
+        try (var bundled = getClass().getResourceAsStream("/openapi.yaml")) {
+            assertNotNull(bundled);
+            assertArrayEquals(bundled.readAllBytes(), spec.body());
+        }
+        var post = uri("alice", "search3", "query=&albumCount=0");
+        var reply =
+                client.send(
+                        HttpRequest.newBuilder(URI.create(post.toString().split("\\?")[0]))
+                                .header("Content-Type", "application/x-www-form-urlencoded")
+                                .POST(HttpRequest.BodyPublishers.ofString(post.getRawQuery()))
+                                .build(),
+                        HttpResponse.BodyHandlers.ofString());
+        var result = Responses.JSON.readTree(reply.body());
+        ApiContract.validate("search3", "post", result);
+        assertEquals("ok", result.at("/subsonic-response/status").asText());
+    }
+
+    @Test
+    void upstreamMethodInventoryHasDocumentedLiveRoutes() throws Exception {
+        // OpenSubsonic API overview plus the independently documented extension methods.
+        String inventory =
+                """
+                addChatMessage changePassword createBookmark createInternetRadioStation createPlaylist createPodcastChannel
+                createShare createUser deleteBookmark deleteInternetRadioStation deletePlaylist deletePodcastChannel
+                deletePodcastEpisode deleteShare deleteUser download downloadPodcastEpisode getAlbum getAlbumInfo
+                getAlbumInfo2 getAlbumList getAlbumList2 getArtist getArtistInfo getArtistInfo2 getArtists getAvatar
+                getBookmarks getCaptions getChatMessages getCoverArt getGenres getIndexes getInternetRadioStations
+                getLicense getLyrics getLyricsBySongId getMusicDirectory getMusicFolders getNewestPodcasts getNowPlaying
+                getOpenSubsonicExtensions getPlaylist getPlaylists getPlayQueue getPodcasts getRandomSongs getScanStatus
+                getShares getSimilarSongs getSimilarSongs2 getSong getSongsByGenre getStarred getStarred2 getTopSongs
+                getUser getUsers getVideoInfo getVideos hls jukeboxControl ping refreshPodcasts savePlayQueue scrobble
+                search search2 search3 setRating star startScan stream tokenInfo unstar updateInternetRadioStation
+                updatePlaylist updateShare updateUser getPodcastEpisode getPlayQueueByIndex savePlayQueueByIndex
+                getSonicSimilarTracks findSonicPath reportPlayback getTranscodeDecision getTranscodeStream
+                """;
+        for (String method : inventory.strip().split("\\s+")) {
+            String verb = method.equals("getTranscodeDecision") ? "post" : "get";
+            ApiContract.requireOperation(method, verb);
+            ApiContract.requireOperation(method, "post");
+            var request = HttpRequest.newBuilder(uri("alice", method, ""));
+            if (verb.equals("post"))
+                request.header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString("{}"));
+            var message = client.send(request.build(), HttpResponse.BodyHandlers.ofString());
+            if (method.equals("hls")) {
+                assertTrue(message.body().contains("<error"), message.body());
+                continue;
+            }
+            if (method.equals("getTranscodeStream")) {
+                assertEquals(400, message.statusCode());
+                continue;
+            }
+            var body = Responses.JSON.readTree(message.body());
+            ApiContract.validate(method, verb, body);
+            assertNotEquals(
+                    "Unsupported endpoint",
+                    body.at("/subsonic-response/error/message").asText(),
+                    method);
+        }
+    }
+
+    private void tagged(Path path, int disc, int track, String title) throws Exception {
+        Files.write(path, Base64.getDecoder().decode(FLAC));
+        var file = AudioFileIO.read(path.toFile());
+        var tag = (FlacTag) file.getTag();
+        tag.setField(FieldKey.ALBUM, "666");
+        tag.setField(FieldKey.ARTIST, "Aphrodite's Child");
+        tag.setField(FieldKey.TITLE, title);
+        tag.setField(FieldKey.YEAR, "2024");
+        tag.setField("ORIGINALDATE", "1972-06");
+        tag.setField(FieldKey.DISC_NO, Integer.toString(disc));
+        tag.setField(FieldKey.TRACK, Integer.toString(track));
+        file.commit();
+    }
+
+    private URI uri(String user, String method, String args) throws Exception {
+        String password = user.equals("alice") ? "first" : "second";
+        byte[] token =
+                MessageDigest.getInstance("MD5")
+                        .digest((password + "abcdef").getBytes(StandardCharsets.UTF_8));
+        return URI.create(
+                "http://127.0.0.1:"
+                        + server.port()
+                        + "/rest/"
+                        + method
+                        + ".view?v=1.16.1&c=test&f=json&u="
+                        + user
+                        + "&s=abcdef&t="
+                        + HexFormat.of().formatHex(token)
+                        + "&"
+                        + args);
+    }
+
+    private JsonNode api(String user, String method, String args) throws Exception {
+        var response =
+                client.send(
+                        HttpRequest.newBuilder(uri(user, method, args)).build(),
+                        HttpResponse.BodyHandlers.ofString());
+        var body = Responses.JSON.readTree(response.body());
+        ApiContract.validate(method, "get", body);
+        var envelope = body.get("subsonic-response");
+        assertEquals("ok", envelope.get("status").asText(), response.body());
+        return envelope;
+    }
+}

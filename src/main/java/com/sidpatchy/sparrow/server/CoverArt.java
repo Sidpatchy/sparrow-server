@@ -1,0 +1,83 @@
+package com.sidpatchy.sparrow.server;
+
+import org.jaudiotagger.audio.AudioFileIO;
+
+import javax.imageio.ImageIO;
+import java.awt.RenderingHints;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Locale;
+
+record CoverArt(String mime, byte[] bytes) {
+    private static final int LIMIT = 32 * 1024 * 1024;
+
+    static CoverArt find(Path directory, List<EditionImporter.Song> songs) throws Exception {
+        if (songs.isEmpty()) return null;
+        for (String stem : List.of("cover","folder","front")) {
+            for (String extension : List.of(".jpg",".png",".jpeg")) {
+                Path path = directory.resolve(stem + extension);
+                if (Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS) && Files.size(path) <= LIMIT) {
+                    var art = identify(Files.readAllBytes(path));
+                    if (art != null) return art;
+                }
+            }
+        }
+        for (var song : songs) {
+            var tag = AudioFileIO.read(song.path().toFile()).getTag();
+            if (tag != null && tag.getFirstArtwork() != null) {
+                var art = identify(tag.getFirstArtwork().getBinaryData());
+                if (art != null) return art;
+            }
+        }
+        return null;
+    }
+
+    private static CoverArt identify(byte[] bytes) throws IOException {
+        if (bytes == null || bytes.length == 0 || bytes.length > LIMIT) return null;
+        try (var input = ImageIO.createImageInputStream(new ByteArrayInputStream(bytes))) {
+            var readers = ImageIO.getImageReaders(input);
+            if (!readers.hasNext()) return null;
+            var reader = readers.next();
+            try {
+                String format = reader.getFormatName().toLowerCase(Locale.ROOT);
+                return switch (format) {
+                    case "png","jpeg","gif" -> new CoverArt("image/"+format,bytes);
+                    default -> null;
+                };
+            } finally { reader.dispose(); }
+        }
+    }
+
+    CoverArt thumbnail(int limit) throws IOException {
+        if (limit == 0) return this;
+        try (var input = ImageIO.createImageInputStream(new ByteArrayInputStream(bytes))) {
+            var reader = ImageIO.getImageReaders(input).next();
+            try {
+                reader.setInput(input);
+                int w = reader.getWidth(0), h = reader.getHeight(0);
+                int longest = Math.max(w,h);
+                if (longest <= limit) return this;
+                var params = reader.getDefaultReadParam();
+                int sample = Math.max(1,longest / limit);
+                params.setSourceSubsampling(sample,sample,0,0);
+                var source = reader.read(0,params);
+                var scaled = new BufferedImage(Math.max(1,(int)((long)w*limit/longest)),
+                        Math.max(1,(int)((long)h*limit/longest)),BufferedImage.TYPE_INT_ARGB);
+                var graphics = scaled.createGraphics();
+                try {
+                    graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION,RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+                    graphics.drawImage(source,0,0,scaled.getWidth(),scaled.getHeight(),null);
+                } finally { graphics.dispose(); }
+                var out = new ByteArrayOutputStream();
+                ImageIO.write(scaled,"png",out);
+                return new CoverArt("image/png",out.toByteArray());
+            } finally { reader.dispose(); }
+        }
+    }
+}

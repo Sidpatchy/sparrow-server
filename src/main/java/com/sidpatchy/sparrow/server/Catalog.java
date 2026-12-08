@@ -1,0 +1,189 @@
+package com.sidpatchy.sparrow.server;
+
+import static com.sidpatchy.sparrow.server.Database.*;
+
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.util.*;
+
+final class Catalog {
+    private static final String EDITIONS =
+            """
+            SELECT * FROM (SELECT e.id,g.title AS name,a.name AS artist,a.id AS "artistId",e.label AS version,e.created,
+                   coalesce(g.display_year,g.original_year,e.edition_year) AS year,
+                   g.original_year AS "originalReleaseDate",e.edition_year AS "releaseDate",e.release_mbid AS "musicBrainzId",
+                   e.group_id,art.edition_id AS "coverArt",coalesce(t.n,0) AS "songCount",coalesce(t.duration,0) AS duration,
+                   (SELECT min(genre) FROM track x WHERE x.edition_id=e.id AND x.available=1) AS genre
+            FROM edition e JOIN album_group g ON g.id=e.group_id JOIN artist a ON a.id=g.artist_id
+            LEFT JOIN edition_art art ON art.edition_id=e.id
+            LEFT JOIN (SELECT edition_id,count(*) AS n,sum(seconds) AS duration FROM track WHERE available=1
+                       GROUP BY edition_id) t ON t.edition_id=e.id) albums
+            """;
+    private static final String SONGS =
+            """
+            SELECT t.id,t.title,t.artist,t.seconds AS duration,t.disc AS "discNumber",t.position AS track,
+                   t.bytes AS size,t.suffix,t.genre,e.id AS "albumId",e.id AS parent,g.title AS album,art.edition_id AS "coverArt",
+                   CASE WHEN lower(t.artist)=lower((SELECT a.name FROM artist a WHERE a.id=g.artist_id))
+                       THEN g.artist_id END AS "artistId",t.recording_mbid AS "musicBrainzId",
+                   coalesce(g.display_year,g.original_year,e.edition_year) AS year
+            FROM track t JOIN edition e ON t.edition_id=e.id JOIN album_group g ON e.group_id=g.id
+            LEFT JOIN edition_art art ON art.edition_id=e.id
+            """;
+
+    static Map<String, Object> artists(Connection db) throws SQLException {
+        var artists =
+                rows(
+                        db,
+                        """
+                        SELECT a.id,a.name,
+                          (SELECT art.edition_id FROM edition_art art JOIN edition e ON e.id=art.edition_id
+                           JOIN album_group g ON g.id=e.group_id WHERE g.artist_id=a.id
+                           AND EXISTS(SELECT 1 FROM track t WHERE t.edition_id=e.id AND t.available=1)
+                           ORDER BY g.title,e.id LIMIT 1) AS "coverArt",
+                          (SELECT min(t.genre) FROM track t JOIN edition e ON t.edition_id=e.id
+                           JOIN album_group g ON e.group_id=g.id WHERE g.artist_id=a.id AND t.available=1) AS genre
+                        FROM artist a WHERE EXISTS(SELECT 1 FROM album_group g
+                        JOIN edition e ON e.group_id=g.id JOIN track t ON t.edition_id=e.id AND t.available=1 WHERE g.artist_id=a.id)
+                        ORDER BY lower(a.name),a.id
+                        """);
+        var indexes = new LinkedHashMap<String, List<Map<String, Object>>>();
+        for (var artist : artists) {
+            String name = (String) artist.get("name");
+            String initial =
+                    name.substring(0, name.offsetByCodePoints(0, 1)).toUpperCase(Locale.ROOT);
+            indexes.computeIfAbsent(initial, unused -> new ArrayList<>()).add(artist);
+        }
+        return Map.of(
+                "ignoredArticles",
+                "",
+                "index",
+                indexes.entrySet().stream()
+                        .map(i -> Map.of("name", i.getKey(), "artist", i.getValue()))
+                        .toList());
+    }
+
+    static Map<String, Object> artist(Connection db, String id) throws SQLException {
+        var artist = one(db, "SELECT id,name FROM artist WHERE id=?", id);
+        var albums =
+                editions(
+                        db,
+                        "WHERE \"artistId\"=? AND \"songCount\">0 ORDER BY year,name,version,id",
+                        id);
+        artist.put("albumCount", albums.size());
+        artist.put("album", albums);
+        return artist;
+    }
+
+    static List<Map<String, Object>> editions(Connection db, String clause, Object... args)
+            throws SQLException {
+        var editions = rows(db, EDITIONS + clause, args);
+        for (var edition : editions) {
+            edition.put("sparrowAlbumGroupId", edition.remove("group_id"));
+            for (String date : List.of("releaseDate", "originalReleaseDate")) {
+                var year = edition.get(date);
+                edition.put(date, year == null ? Map.of() : Map.of("year", year));
+            }
+            edition.putIfAbsent("musicBrainzId", "");
+        }
+        return editions;
+    }
+
+    static Map<String, Object> album(Connection db, String id) throws SQLException {
+        var edition =
+                editions(db, "WHERE id=?", id).stream()
+                        .findFirst()
+                        .orElseThrow(() -> new Missing("Edition not found"));
+        edition.put(
+                "song",
+                songs(db, "WHERE e.id=? AND t.available=1 ORDER BY t.disc,t.position,t.path", id));
+        return edition;
+    }
+
+    static List<Map<String, Object>> songs(Connection db, String clause, Object... args)
+            throws SQLException {
+        var tracks = rows(db, SONGS + clause, args);
+        for (var track : tracks) {
+            track.put("isDir", false);
+            track.put("type", "music");
+            track.put("mediaType", "song");
+            track.putIfAbsent("musicBrainzId", "");
+            track.put("contentType", mime((String) track.get("suffix")));
+        }
+        return tracks;
+    }
+
+    static String mime(String suffix) {
+        return switch (suffix) {
+            case "mp3" -> "audio/mpeg";
+            case "m4a" -> "audio/mp4";
+            case "ogg", "opus" -> "audio/ogg";
+            case "aif", "aiff" -> "audio/aiff";
+            default -> "audio/" + suffix;
+        };
+    }
+
+    static Map<String, Object> albumGroup(Connection db, String groupId, String user)
+            throws SQLException {
+        var group =
+                one(
+                        db,
+                        "SELECT id,title AS name,artist_id AS \"artistId\" FROM album_group WHERE"
+                                + " id=?",
+                        groupId);
+        var options = editions(db, "WHERE group_id=? ORDER BY created,id", groupId);
+        group.put("edition", options);
+        var preferences =
+                rows(
+                        db,
+                        "SELECT edition_id FROM preference WHERE listener=? AND group_id=?",
+                        user,
+                        groupId);
+        Object preferred = preferences.isEmpty() ? null : preferences.getFirst().get("edition_id");
+        if (preferred != null) group.put("preferredEditionId", preferred);
+        var available =
+                options.stream().filter(e -> ((Number) e.get("songCount")).intValue() > 0).toList();
+        var selected =
+                available.stream()
+                        .filter(e -> e.get("id").equals(preferred))
+                        .findFirst()
+                        .or(() -> available.stream().findFirst());
+        if (selected.isPresent()) {
+            String id = (String) selected.get().get("id");
+            group.put("resolvedEditionId", id);
+            group.put("album", album(db, id));
+        }
+        return group;
+    }
+
+    static void prefer(Connection db, String user, String groupId, String editionId)
+            throws SQLException {
+        one(db, "SELECT id FROM edition WHERE group_id=? AND id=?", groupId, editionId);
+        update(
+                db,
+                """
+                INSERT INTO preference VALUES(?,?,?) ON CONFLICT(listener,group_id)
+                DO UPDATE SET edition_id=excluded.edition_id
+                """,
+                user,
+                groupId,
+                editionId);
+    }
+
+    static void scrobble(Connection db, String user, String trackId, long time)
+            throws SQLException {
+        // Even a late/offline scrobble refers to the original (possibly retired) track.
+        one(db, "SELECT id FROM track WHERE id=?", trackId);
+        update(
+                db,
+                """
+                INSERT INTO listen(id,listener,played_at,group_id,edition_id,track_id,sha256,album,version,artist,title)
+                SELECT ?,?,?,g.id,e.id,t.id,t.sha256,g.title,e.label,t.artist,t.title
+                FROM track t JOIN edition e ON e.id=t.edition_id JOIN album_group g ON g.id=e.group_id
+                WHERE t.id=? ON CONFLICT(listener,track_id,played_at) DO NOTHING
+                """,
+                UUID.randomUUID().toString(),
+                user,
+                time,
+                trackId);
+    }
+}

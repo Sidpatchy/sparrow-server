@@ -1,0 +1,425 @@
+package com.sidpatchy.sparrow.server;
+
+import org.sqlite.SQLiteConfig;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+
+final class Database {
+    private static final int APPLICATION_ID = 0x53505257; // SPRW
+    private final String url;
+    private final boolean postgres;
+    private final Path keyPath;
+
+    Database(Path path) throws IOException, SQLException {
+        Files.createDirectories(path.toAbsolutePath().getParent());
+        url = "jdbc:sqlite:" + path.toAbsolutePath();
+        postgres = false;
+        keyPath = path.toAbsolutePath().resolveSibling(path.getFileName() + ".key");
+        {
+            var schema = script("schema.sql");
+            var additions = script("schema-v2.sql");
+            var v3 = script("schema-v3.sql");
+            var v4 = script("schema-v4.sql");
+            var v5 = script("schema-v5.sql");
+            write(connection -> {
+                int version = (int) one(connection, "PRAGMA user_version").get("user_version");
+                if (version == 0) {
+                    if (!rows(connection, "SELECT name FROM sqlite_schema WHERE type='table'")
+                            .isEmpty()) {
+                        throw new SQLException("Refusing to initialize a nonempty database");
+                    }
+                    try (var migration = connection.createStatement()) {
+                        migration.executeUpdate(schema);
+                        protectHistory(connection, "listen", false);
+                    }
+                    update(connection, "PRAGMA application_id=" + APPLICATION_ID);
+                    update(connection, "PRAGMA user_version=1");
+                } else {
+                    checkFormat(connection);
+                }
+                if (version < 2) {
+                    try (var migration = connection.createStatement()) {
+                        migration.executeUpdate(additions);
+                        protectHistory(connection, "plex_event", false);
+                        migration.executeUpdate("PRAGMA user_version=2");
+                    }
+                }
+                if (version < 3) {
+                    try (var migration = connection.createStatement()) {
+                        migration.executeUpdate(v3);
+                        protectHistory(connection, "podcast_listen", false);
+                        update(
+                                connection,
+                                "UPDATE catalog_state SET modified=?",
+                                System.currentTimeMillis());
+                        migration.executeUpdate("PRAGMA user_version=3");
+                    }
+                }
+                if (version < 4) {
+                    try (var migration = connection.createStatement()) {
+                        migration.executeUpdate(v4);
+                        migration.executeUpdate("PRAGMA user_version=4");
+                    }
+                }
+                if (version < 5) {
+                    try (var migration = connection.createStatement()) {
+                        migration.executeUpdate(v5);
+                        migration.executeUpdate("PRAGMA user_version=5");
+                    }
+                }
+                return null;
+            });
+        }
+        try (var connection = open(true);
+                var statement = connection.createStatement()) {
+            statement.execute("PRAGMA journal_mode=WAL");
+        }
+    }
+
+    Database(String postgresUrl) throws SQLException, IOException {
+        if (!postgresUrl.startsWith("jdbc:postgresql:"))
+            throw new IllegalArgumentException("Expected a PostgreSQL JDBC URL");
+        url = postgresUrl;
+        postgres = true;
+        keyPath = Path.of("data/postgres.key").toAbsolutePath();
+        var schema = script("schema.sql");
+        var additions = script("schema-v2.sql");
+        var v3 = script("schema-v3.sql");
+        var v4 = script("schema-v4.sql");
+        var v5 = script("schema-v5.sql");
+        write(c -> {
+            try (var s = c.createStatement()) {
+                if (rows(
+                                c,
+                                "SELECT 1 FROM information_schema.tables WHERE"
+                                        + " table_schema=current_schema() AND"
+                                        + " table_name='sparrow_schema'")
+                        .isEmpty()) {
+                    s.executeUpdate(schema);
+                    s.executeUpdate(additions);
+                    s.executeUpdate("CREATE TABLE sparrow_schema(version INTEGER PRIMARY KEY)");
+                    s.executeUpdate("INSERT INTO sparrow_schema VALUES(2)");
+                    protectHistory(c, "listen", true);
+                    protectHistory(c, "plex_event", true);
+                }
+                int version =
+                        ((Number) one(c, "SELECT version FROM sparrow_schema").get("version"))
+                                .intValue();
+                if (version == 2) {
+                    s.executeUpdate(v3);
+                    protectHistory(c, "podcast_listen", true);
+                    update(c, "UPDATE catalog_state SET modified=?", System.currentTimeMillis());
+                    s.executeUpdate("UPDATE sparrow_schema SET version=3");
+                    version = 3;
+                }
+                if (version == 3) {
+                    s.executeUpdate(v4);
+                    s.executeUpdate("UPDATE sparrow_schema SET version=4");
+                    version = 4;
+                }
+                if (version == 4) {
+                    s.executeUpdate(v5);
+                    s.executeUpdate("UPDATE sparrow_schema SET version=5");
+                } else if (version != 5) throw new SQLException("Unsupported PostgreSQL schema");
+            }
+            return null;
+        });
+    }
+
+    Path keyPath() {
+        return keyPath;
+    }
+
+    private static String script(String name) throws IOException {
+        try (var input = Objects.requireNonNull(Database.class.getResourceAsStream("/" + name))) {
+            return new String(input.readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
+    private static void protectHistory(Connection c, String table, boolean pg) throws SQLException {
+        try (var s = c.createStatement()) {
+            if (pg) {
+                s.executeUpdate(
+                        """
+                        CREATE OR REPLACE FUNCTION sparrow_immutable() RETURNS trigger LANGUAGE plpgsql AS
+                        $$ BEGIN RAISE EXCEPTION 'Listening history is append-only'; END $$
+                        """);
+                s.executeUpdate(
+                        "CREATE TRIGGER immutable_"
+                                + table
+                                + " BEFORE UPDATE OR DELETE OR TRUNCATE ON "
+                                + table
+                                + " FOR EACH STATEMENT EXECUTE FUNCTION sparrow_immutable()");
+            } else {
+                for (String op : List.of("UPDATE", "DELETE")) {
+                    s.executeUpdate(
+                            "CREATE TRIGGER immutable_"
+                                    + table
+                                    + "_"
+                                    + op
+                                    + " BEFORE "
+                                    + op
+                                    + " ON "
+                                    + table
+                                    + " BEGIN SELECT RAISE(ABORT,'Listening history is"
+                                    + " append-only'); END");
+                }
+            }
+        }
+    }
+
+    private Connection open(boolean write) throws SQLException {
+        if (postgres) {
+            var props = new java.util.Properties();
+            if (System.getenv("PGUSER") != null) props.setProperty("user", System.getenv("PGUSER"));
+            if (System.getenv("PGPASSWORD") != null)
+                props.setProperty("password", System.getenv("PGPASSWORD"));
+            return DriverManager.getConnection(url, props);
+        }
+        var config = new SQLiteConfig();
+        config.enforceForeignKeys(true);
+        config.setBusyTimeout(10_000);
+        config.setTransactionMode(
+                write
+                        ? SQLiteConfig.TransactionMode.IMMEDIATE
+                        : SQLiteConfig.TransactionMode.DEFERRED);
+        return DriverManager.getConnection(url, config.toProperties());
+    }
+
+    interface Work<T> {
+        T run(Connection connection) throws SQLException;
+    }
+
+    <T> T read(Work<T> work) throws SQLException {
+        return transaction(false, work);
+    }
+
+    <T> T write(Work<T> work) throws SQLException {
+        return transaction(true, work);
+    }
+
+    private <T> T transaction(boolean write, Work<T> work) throws SQLException {
+        try (var connection = open(write)) {
+            if (postgres && !write)
+                connection.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+            connection.setAutoCommit(false);
+            try {
+                if (postgres && write) rows(connection, "SELECT pg_advisory_xact_lock(1397772887)");
+                T result = work.run(connection);
+                connection.commit();
+                return result;
+            } catch (SQLException | RuntimeException e) {
+                connection.rollback();
+                throw e;
+            }
+        }
+    }
+
+    static void copySnapshot(Path source, Path destination) throws SQLException, IOException {
+        try (var connection = readOnly(source)) {
+            checkIntegrity(connection);
+            snapshot(connection, destination);
+        }
+    }
+
+    static void verify(Path source) throws SQLException, IOException {
+        try (var connection = readOnly(source)) {
+            checkIntegrity(connection);
+        }
+    }
+
+    // PostgreSQL snapshots use the same standalone SQLite file as local backups.
+    void exportSnapshot(Path target) throws IOException, SQLException {
+        Files.createFile(target);
+        try {
+            transfer(this, new Database(target));
+            verify(target);
+        } catch (IOException | SQLException | RuntimeException e) {
+            Files.deleteIfExists(target);
+            throw e;
+        }
+    }
+
+    void importSnapshot(Path source) throws IOException, SQLException {
+        Path staging = Files.createTempDirectory("sparrow-restore");
+        Path copy = staging.resolve("snapshot.sqlite");
+        try {
+            copySnapshot(source, copy);
+            transfer(new Database(copy), this);
+        } finally {
+            Files.deleteIfExists(copy);
+            Files.deleteIfExists(staging);
+        }
+    }
+
+    private static void transfer(Database source, Database target) throws SQLException {
+        source.read(from ->
+                target.write(to -> {
+                    for (String table :
+                            List.of(
+                                    "artist",
+                                    "album_group",
+                                    "edition",
+                                    "edition_art",
+                                    "track",
+                                    "preference",
+                                    "listen",
+                                    "plex_account",
+                                    "plex_event",
+                                    "plex_link",
+                                    "plex_setting",
+                                    "plex_playlist",
+                                    "plex_entry",
+                                    "annotation",
+                                    "playlist",
+                                    "playlist_entry",
+                                    "play_queue",
+                                    "bookmark",
+                                    "now_playing",
+                                    "account",
+                                    "api_key",
+                                    "oidc_identity",
+                                    "oidc_credential",
+                                    "server_setting",
+                                    "station",
+                                    "chat_message",
+                                    "media_share",
+                                    "podcast_channel",
+                                    "podcast_episode",
+                                    "podcast_listen")) {
+                        if (!rows(to, "SELECT 1 FROM " + table + " LIMIT 1").isEmpty()) {
+                            throw new SQLException("Restore requires an empty Sparrow database");
+                        }
+                        try (var query = from.createStatement()) {
+                            query.setFetchSize(500);
+                            try (var data = query.executeQuery("SELECT * FROM " + table)) {
+                                var meta = data.getMetaData();
+                                var columns = new ArrayList<String>();
+                                for (int i = 1; i <= meta.getColumnCount(); i++)
+                                    columns.add(meta.getColumnName(i));
+                                var places = java.util.Collections.nCopies(columns.size(), "?");
+                                try (var insert =
+                                        to.prepareStatement(
+                                                "INSERT INTO "
+                                                        + table
+                                                        + "("
+                                                        + String.join(",", columns)
+                                                        + ") VALUES("
+                                                        + String.join(",", places)
+                                                        + ")")) {
+                                    int pending = 0;
+                                    while (data.next()) {
+                                        for (int i = 1; i <= columns.size(); i++)
+                                            insert.setObject(i, data.getObject(i));
+                                        insert.addBatch();
+                                        if (++pending == 500) {
+                                            insert.executeBatch();
+                                            pending = 0;
+                                        }
+                                    }
+                                    if (pending > 0) insert.executeBatch();
+                                }
+                            }
+                        }
+                    }
+                    update(to, "UPDATE catalog_state SET revision=revision+1");
+                    return null;
+                }));
+    }
+
+    private static Connection readOnly(Path file) throws SQLException, IOException {
+        var config = new SQLiteConfig();
+        config.setReadOnly(true);
+        return DriverManager.getConnection(
+                "jdbc:sqlite:" + file.toRealPath(), config.toProperties());
+    }
+
+    private static void checkFormat(Connection connection) throws SQLException {
+        if (!one(connection, "PRAGMA application_id").get("application_id").equals(APPLICATION_ID)
+                || !List.of(1, 2, 3, 4, 5)
+                        .contains(one(connection, "PRAGMA user_version").get("user_version"))) {
+            throw new SQLException("Not a supported Sparrow database");
+        }
+    }
+
+    private static void checkIntegrity(Connection connection) throws SQLException {
+        checkFormat(connection);
+        if (!one(connection, "PRAGMA integrity_check").get("integrity_check").equals("ok")
+                || !rows(connection, "PRAGMA foreign_key_check").isEmpty()) {
+            throw new SQLException("Database integrity check failed");
+        }
+    }
+
+    private static void snapshot(Connection source, Path destination)
+            throws SQLException, IOException {
+        // Reserve the target so a backup or restore cannot overwrite an existing history.
+        Files.createFile(destination);
+        try {
+            update(source, "VACUUM INTO ?", destination.toAbsolutePath().toString());
+            verify(destination);
+        } catch (SQLException | IOException e) {
+            Files.deleteIfExists(destination);
+            throw e;
+        }
+    }
+
+    static int update(Connection db, String sql, Object... args) throws SQLException {
+        try (var statement = prepare(db, sql, args)) {
+            return statement.executeUpdate();
+        }
+    }
+
+    static List<Map<String, Object>> rows(Connection db, String sql, Object... args)
+            throws SQLException {
+        try (var statement = prepare(db, sql, args);
+                var result = statement.executeQuery()) {
+            var rows = new ArrayList<Map<String, Object>>();
+            var fields = result.getMetaData();
+            while (result.next()) {
+                var row = new LinkedHashMap<String, Object>();
+                for (int i = 1; i <= fields.getColumnCount(); i++) {
+                    Object value = result.getObject(i);
+                    if (value != null) row.put(fields.getColumnLabel(i), value);
+                }
+                rows.add(row);
+            }
+            return rows;
+        }
+    }
+
+    static Map<String, Object> one(Connection db, String sql, Object... args) throws SQLException {
+        return rows(db, sql, args).stream()
+                .findFirst()
+                .orElseThrow(() -> new Missing("Item not found"));
+    }
+
+    private static PreparedStatement prepare(Connection db, String sql, Object[] args)
+            throws SQLException {
+        var statement = db.prepareStatement(sql);
+        try {
+            for (int i = 0; i < args.length; i++) statement.setObject(i + 1, args[i]);
+            return statement;
+        } catch (SQLException e) {
+            statement.close();
+            throw e;
+        }
+    }
+
+    static final class Missing extends RuntimeException {
+        Missing(String message) {
+            super(message);
+        }
+    }
+}

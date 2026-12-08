@@ -1,0 +1,519 @@
+package com.sidpatchy.sparrow.server;
+
+import static com.sidpatchy.sparrow.server.Database.*;
+
+import org.jaudiotagger.audio.AudioFileIO;
+import org.jaudiotagger.tag.FieldKey;
+import org.jaudiotagger.tag.Tag;
+
+import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.security.DigestInputStream;
+import java.security.MessageDigest;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.time.Instant;
+import java.util.*;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+final class EditionImporter {
+    private static final Set<String> FORMATS =
+            Set.of("flac", "mp3", "m4a", "ogg", "opus", "wav", "aif", "aiff");
+
+    record Song(
+            Path path,
+            String hash,
+            Audio audio,
+            long bytes,
+            String suffix,
+            String title,
+            String artist,
+            String albumArtist,
+            String album,
+            Integer year,
+            Integer originalYear,
+            String releaseId,
+            String groupId,
+            String recordingId,
+            String releaseTrackId,
+            int disc,
+            int position,
+            int seconds) {}
+
+    static String scan(Database database, Path directory, String label) throws Exception {
+        return scan(database, directory, label, null);
+    }
+
+    static String scan(Database database, Path directory, String label, String relocatedEdition)
+            throws Exception {
+        return scan(database, directory, label, relocatedEdition, false);
+    }
+
+    static String scan(
+            Database database,
+            Path directory,
+            String label,
+            String relocatedEdition,
+            boolean identify)
+            throws Exception {
+        return scan(
+                database, directory, label, relocatedEdition, identify, Recognition.configured());
+    }
+
+    static String scan(
+            Database database,
+            Path directory,
+            String label,
+            String relocatedEdition,
+            boolean identify,
+            Recognition provider)
+            throws Exception {
+        Path folder = directory.toRealPath();
+        if (!Files.isDirectory(folder))
+            throw new IllegalArgumentException("Expected one edition directory");
+        var songs = new ArrayList<Song>();
+        try (var paths = Files.walk(folder)) {
+            for (Path path :
+                    paths.filter(p -> Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS))
+                            .filter(EditionImporter::supported)
+                            .sorted()
+                            .toList()) {
+                songs.add(readSong(database, path));
+            }
+        }
+        var previous =
+                database.read(c ->
+                        rows(
+                                c,
+                                "SELECT recognition FROM edition WHERE folder=? OR id=?",
+                                folder.toString(),
+                                relocatedEdition));
+        var evidence = Responses.JSON.createObjectNode();
+        if (!identify
+                && !previous.isEmpty()
+                && previous.getFirst().get("recognition") instanceof String saved) {
+            evidence =
+                    (com.fasterxml.jackson.databind.node.ObjectNode) Responses.JSON.readTree(saved);
+        } else if (!songs.isEmpty()
+                && (identify || !Boolean.parseBoolean(System.getenv("SPARROW_OFFLINE")))) {
+            try {
+                evidence = provider.identify(songs);
+            } catch (java.io.IOException e) {
+                evidence.put("status", "unavailable")
+                        .put("reason", Objects.toString(e.getMessage(), "Lookup failed"));
+                if (!previous.isEmpty()
+                        && previous.getFirst().get("recognition") instanceof String saved) {
+                    var prior =
+                            (com.fasterxml.jackson.databind.node.ObjectNode)
+                                    Responses.JSON.readTree(saved);
+                    if (prior.has("release")) {
+                        prior.set("lastAttempt", evidence);
+                        evidence = prior;
+                    }
+                }
+                org.slf4j.LoggerFactory.getLogger(EditionImporter.class)
+                        .warn("Metadata lookup unavailable for {}", folder);
+            }
+        } else {
+            evidence.put("status", "offline");
+        }
+        var resolved = Recognition.apply(songs, evidence);
+        var localMetadata = new HashMap<Path, Lyrics>();
+        for (Song song : songs) localMetadata.put(song.path(), Lyrics.read(song.path()));
+        var art = CoverArt.find(folder, songs);
+        String report = evidence.toString();
+        var releaseCredit = evidence.path("release").path("artist-credit");
+        boolean confirmed =
+                evidence.has("release")
+                        && !resolved.isEmpty()
+                        && evidence.path("release")
+                                .path("id")
+                                .asText()
+                                .equals(resolved.getFirst().releaseId());
+        return database.write(db -> {
+            if (relocatedEdition != null) {
+                var old = one(db, "SELECT folder FROM edition WHERE id=?", relocatedEdition);
+                if (Files.exists(Path.of((String) old.get("folder")))) {
+                    throw new IllegalArgumentException(
+                            "Old edition directory still exists; import a copy separately");
+                }
+                if (songs.isEmpty())
+                    throw new IllegalArgumentException("Destination has no supported audio files");
+                update(
+                        db,
+                        "UPDATE edition SET folder=? WHERE id=?",
+                        folder.toString(),
+                        relocatedEdition);
+            }
+            String edition = saveEdition(db, folder, label, resolved, confirmed);
+            if (confirmed
+                    && releaseCredit.size() == 1
+                    && releaseCredit.get(0).path("artist").path("id").isTextual())
+                update(
+                        db,
+                        "UPDATE artist SET musicbrainz_id=coalesce(musicbrainz_id,?) WHERE"
+                            + " id=(SELECT g.artist_id FROM edition e JOIN album_group g ON"
+                            + " g.id=e.group_id WHERE e.id=?)",
+                        releaseCredit.get(0).path("artist").path("id").asText(),
+                        edition);
+            for (var item : localMetadata.entrySet()) {
+                var tags = item.getValue();
+                update(
+                        db,
+                        "UPDATE track SET genre=?,lyrics=?,lyrics_synced=?,lyrics_layers=? WHERE"
+                            + " edition_id=? AND path=? AND available=1",
+                        tags.genre(),
+                        tags.plain(),
+                        tags.synced(),
+                        tags.layers().isEmpty() ? null : PlexImport.json(tags.layers()),
+                        edition,
+                        item.getKey().toString());
+            }
+            if (art != null) {
+                update(
+                        db,
+                        "INSERT INTO edition_art VALUES(?,?,?) ON CONFLICT(edition_id) DO UPDATE"
+                            + " SET mime=excluded.mime,image=excluded.image",
+                        edition,
+                        art.mime(),
+                        art.bytes());
+            } else if (!songs.isEmpty()) {
+                update(db, "DELETE FROM edition_art WHERE edition_id=?", edition);
+            }
+            if (!songs.isEmpty())
+                update(db, "UPDATE edition SET recognition=? WHERE id=?", report, edition);
+            update(
+                    db,
+                    "UPDATE catalog_state SET revision=revision+1,modified=?",
+                    System.currentTimeMillis());
+            return edition;
+        });
+    }
+
+    private static String suffix(Path path) {
+        String name = path.getFileName().toString();
+        return name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
+    }
+
+    static boolean supported(Path path) {
+        return FORMATS.contains(suffix(path));
+    }
+
+    private static Song readSong(Database database, Path path) throws Exception {
+        var modified = Files.getLastModifiedTime(path);
+        var file = AudioFileIO.read(path.toFile());
+        var tag = file.getTag();
+        var digest = MessageDigest.getInstance("SHA-256");
+        long bytes;
+        try (var input = new DigestInputStream(Files.newInputStream(path), digest)) {
+            bytes = input.transferTo(OutputStream.nullOutputStream());
+        }
+        String hash = HexFormat.of().formatHex(digest.digest());
+        var cached =
+                database.read(c ->
+                        rows(
+                                c,
+                                "SELECT audio_hash,sonic_features FROM track WHERE sha256=? AND"
+                                    + " audio_hash IS NOT NULL LIMIT 1",
+                                hash));
+        Audio audio =
+                cached.isEmpty()
+                        ? Audio.analyze(path)
+                        : new Audio(
+                                (String) cached.getFirst().get("audio_hash"),
+                                (String) cached.getFirst().get("sonic_features"));
+        if (!modified.equals(Files.getLastModifiedTime(path)) || bytes != Files.size(path)) {
+            throw new IllegalStateException("File changed during import: " + path);
+        }
+        return new Song(
+                path,
+                hash,
+                audio,
+                bytes,
+                suffix(path),
+                text(tag, FieldKey.TITLE),
+                text(tag, FieldKey.ARTIST),
+                text(tag, FieldKey.ALBUM_ARTIST),
+                text(tag, FieldKey.ALBUM),
+                number(text(tag, FieldKey.YEAR)),
+                originalYear(tag),
+                text(tag, FieldKey.MUSICBRAINZ_RELEASEID),
+                text(tag, FieldKey.MUSICBRAINZ_RELEASE_GROUP_ID),
+                text(tag, FieldKey.MUSICBRAINZ_TRACK_ID),
+                text(tag, FieldKey.MUSICBRAINZ_RELEASE_TRACK_ID),
+                Objects.requireNonNullElse(number(text(tag, FieldKey.DISC_NO)), 1),
+                Objects.requireNonNullElse(number(text(tag, FieldKey.TRACK)), 0),
+                file.getAudioHeader().getTrackLength());
+    }
+
+    private static Integer originalYear(Tag tag) {
+        if (tag == null) return null;
+        Integer year = number(text(tag, FieldKey.ORIGINAL_YEAR));
+        if (year != null) return year;
+        // Picard writes ORIGINALDATE to Vorbis comments (including FLAC).
+        if (tag instanceof org.jaudiotagger.tag.flac.FlacTag
+                || tag instanceof org.jaudiotagger.tag.vorbiscomment.VorbisCommentTag) {
+            year = number(tag.getFirst("ORIGINALDATE"));
+            if (year == null) year = number(tag.getFirst("ORIGINALYEAR"));
+        }
+        return year;
+    }
+
+    private static String text(Tag tag, FieldKey key) {
+        if (tag == null) return null;
+        String value = tag.getFirst(key);
+        return value == null || value.isBlank() ? null : value.strip();
+    }
+
+    private static Integer number(String tag) {
+        if (tag == null) return null;
+        String prefix = tag.split("[-/]", 2)[0].strip();
+        try {
+            return Integer.valueOf(prefix);
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
+    }
+
+    private static <T> T shared(List<Song> songs, Function<Song, T> field, String name) {
+        var values = songs.stream().map(field).filter(Objects::nonNull).distinct().toList();
+        if (values.size() > 1)
+            throw new IllegalArgumentException(
+                    "Conflicting " + name + " tags; import one edition at a time");
+        return values.isEmpty() ? null : values.getFirst();
+    }
+
+    private static String saveEdition(
+            Connection db, Path folder, String label, List<Song> songs, boolean confirmed)
+            throws SQLException {
+        var existing =
+                rows(
+                        db,
+                        """
+                        SELECT e.id,e.group_id,g.title,g.release_group_mbid FROM edition e
+                        JOIN album_group g ON e.group_id=g.id WHERE e.folder=?
+                        """,
+                        folder.toString());
+        if (songs.isEmpty()) {
+            if (existing.isEmpty())
+                throw new IllegalArgumentException("No supported audio files in " + folder);
+            String id = (String) existing.getFirst().get("id");
+            update(db, "UPDATE track SET available=0 WHERE edition_id=?", id);
+            return id;
+        }
+        String artist = shared(songs, Song::albumArtist, "album artist");
+        if (artist == null) {
+            var artists =
+                    songs.stream().map(Song::artist).filter(Objects::nonNull).distinct().toList();
+            artist = artists.size() == 1 ? artists.getFirst() : "Unknown Album Artist";
+        }
+        String album = shared(songs, Song::album, "album");
+        String release = shared(songs, Song::releaseId, "release ID");
+        String groupMbid = shared(songs, Song::groupId, "release group ID");
+        Integer originalYear = shared(songs, Song::originalYear, "original year");
+        Integer year = shared(songs, Song::year, "year");
+        String edition;
+        if (existing.isEmpty()) {
+            String group =
+                    findGroup(
+                            db,
+                            artist,
+                            Objects.requireNonNullElse(album, folder.getFileName().toString()),
+                            groupMbid,
+                            originalYear);
+            edition = UUID.randomUUID().toString();
+            update(
+                    db,
+                    "INSERT INTO"
+                        + " edition(id,group_id,folder,label,edition_year,release_mbid,created)"
+                        + " VALUES(?,?,?,?,?,?,?)",
+                    edition,
+                    group,
+                    folder.toString(),
+                    Objects.requireNonNullElse(label, folder.getFileName().toString()),
+                    year,
+                    release,
+                    Instant.now().toString());
+        } else {
+            var old = existing.getFirst();
+            if (confirmed) {
+                String group = findGroup(db, artist, album, groupMbid, originalYear);
+                if (!group.equals(old.get("group_id"))) {
+                    update(db, "UPDATE edition SET group_id=? WHERE id=?", group, old.get("id"));
+                    update(
+                            db,
+                            "INSERT INTO preference SELECT listener,?,edition_id FROM preference"
+                                + " WHERE group_id=? AND edition_id=? ON CONFLICT DO NOTHING",
+                            group,
+                            old.get("group_id"),
+                            old.get("id"));
+                    update(
+                            db,
+                            "DELETE FROM preference WHERE group_id=? AND edition_id=?",
+                            old.get("group_id"),
+                            old.get("id"));
+                    old.put("group_id", group);
+                }
+            } else if (groupMbid != null && old.containsKey("release_group_mbid")) {
+                if (!groupMbid.equals(old.get("release_group_mbid"))) {
+                    throw new IllegalArgumentException(
+                            "This folder now contains a different release group; import it"
+                                + " separately");
+                }
+            } else if (album != null && !album.equalsIgnoreCase((String) old.get("title"))) {
+                throw new IllegalArgumentException(
+                        "Album title changed; check the edition before reimporting");
+            }
+            edition = (String) old.get("id");
+            update(
+                    db,
+                    """
+                    UPDATE album_group SET original_year=coalesce(original_year,?),
+                        release_group_mbid=coalesce(release_group_mbid,?) WHERE id=?
+                    """,
+                    originalYear,
+                    groupMbid,
+                    existing.getFirst().get("group_id"));
+            update(
+                    db,
+                    "UPDATE edition SET label=coalesce(?,label), edition_year=?, release_mbid=?"
+                        + " WHERE id=?",
+                    label,
+                    year,
+                    release,
+                    edition);
+        }
+        reconcileTracks(db, edition, artist, songs);
+        return edition;
+    }
+
+    private static String findGroup(
+            Connection db, String artist, String title, String mbid, Integer year)
+            throws SQLException {
+        var matches =
+                rows(
+                        db,
+                        """
+                        SELECT g.id FROM album_group g JOIN artist a ON a.id=g.artist_id
+                        WHERE g.release_group_mbid=? OR
+                          (lower(a.name)=lower(?) AND lower(g.title)=lower(?) AND
+                          (g.release_group_mbid IS NULL OR cast(? AS TEXT) IS NULL))
+                        """,
+                        mbid,
+                        artist,
+                        title,
+                        mbid);
+        if (matches.size() > 1)
+            throw new IllegalArgumentException("Ambiguous album group; check release group tags");
+        if (!matches.isEmpty()) {
+            String id = (String) matches.getFirst().get("id");
+            update(
+                    db,
+                    "UPDATE album_group SET release_group_mbid=coalesce(release_group_mbid,?),"
+                        + " original_year=coalesce(original_year,?) WHERE id=?",
+                    mbid,
+                    year,
+                    id);
+            return id;
+        }
+        var artists = rows(db, "SELECT id FROM artist WHERE lower(name)=lower(?)", artist);
+        String artistId;
+        if (artists.isEmpty()) {
+            artistId = UUID.randomUUID().toString();
+            update(db, "INSERT INTO artist(id,name) VALUES(?,?)", artistId, artist);
+        } else {
+            artistId = (String) artists.getFirst().get("id");
+        }
+        String id = UUID.randomUUID().toString();
+        update(
+                db,
+                "INSERT INTO album_group(id,artist_id,title,original_year,release_group_mbid)"
+                    + " VALUES(?,?,?,?,?)",
+                id,
+                artistId,
+                title,
+                year,
+                mbid);
+        return id;
+    }
+
+    private static void reconcileTracks(
+            Connection db, String edition, String albumArtist, List<Song> songs)
+            throws SQLException {
+        var previous =
+                rows(
+                        db,
+                        "SELECT id,path,sha256,audio_hash FROM track WHERE edition_id=? ORDER BY"
+                            + " available DESC,id",
+                        edition);
+        var byHash = previous.stream().collect(Collectors.groupingBy(row -> row.get("sha256")));
+        var byAudio =
+                previous.stream()
+                        .filter(row -> row.containsKey("audio_hash"))
+                        .collect(Collectors.groupingBy(row -> row.get("audio_hash")));
+        var counts =
+                songs.stream()
+                        .collect(
+                                Collectors.groupingBy(
+                                        s -> s.audio().hash(), Collectors.counting()));
+        var fileCounts =
+                songs.stream().collect(Collectors.groupingBy(Song::hash, Collectors.counting()));
+        var currentPaths = songs.stream().map(s -> s.path().toString()).collect(Collectors.toSet());
+        update(db, "UPDATE track SET available=0 WHERE edition_id=?", edition);
+        for (var song : songs) {
+            var candidates = byHash.getOrDefault(song.hash(), List.of());
+            String path = song.path().toString();
+            var match = candidates.stream().filter(row -> path.equals(row.get("path"))).findFirst();
+            // A hash alone is a safe move only if the old and new location are both unambiguous.
+            var audioMatches = byAudio.getOrDefault(song.audio().hash(), List.of());
+            if (match.isEmpty())
+                match =
+                        audioMatches.stream()
+                                .filter(row -> path.equals(row.get("path")))
+                                .findFirst();
+            if (match.isEmpty()
+                    && candidates.size() == 1
+                    && fileCounts.get(song.hash()) == 1
+                    && !currentPaths.contains(candidates.getFirst().get("path"))) {
+                match = Optional.of(candidates.getFirst());
+            }
+            if (match.isEmpty() && counts.get(song.audio().hash()) == 1L) {
+                if (candidates.size() == 1) match = Optional.of(candidates.getFirst());
+                else if (audioMatches.size() == 1) match = Optional.of(audioMatches.getFirst());
+            }
+            String id =
+                    match.map(row -> (String) row.get("id"))
+                            .orElseGet(() -> UUID.randomUUID().toString());
+            update(
+                    db,
+                    """
+                    INSERT INTO track(id,edition_id,path,available,sha256,title,artist,disc,position,seconds,bytes,suffix,recording_mbid,release_track_mbid,audio_hash,sonic_features)
+                    VALUES(?,?,?,1,?,?,?,?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT(id) DO UPDATE SET path=excluded.path,available=1,sha256=excluded.sha256,
+                       audio_hash=excluded.audio_hash,sonic_features=excluded.sonic_features,bytes=excluded.bytes,
+                       title=excluded.title,artist=excluded.artist,disc=excluded.disc,position=excluded.position,
+                       seconds=excluded.seconds,suffix=excluded.suffix,
+                       recording_mbid=coalesce(excluded.recording_mbid,track.recording_mbid),
+                       release_track_mbid=coalesce(excluded.release_track_mbid,track.release_track_mbid)
+                    """,
+                    id,
+                    edition,
+                    path,
+                    song.hash(),
+                    Objects.requireNonNullElse(song.title(), song.path().getFileName().toString()),
+                    Objects.requireNonNullElse(song.artist(), albumArtist),
+                    song.disc(),
+                    song.position(),
+                    song.seconds(),
+                    song.bytes(),
+                    song.suffix(),
+                    song.recordingId(),
+                    song.releaseTrackId(),
+                    song.audio().hash(),
+                    song.audio().features());
+        }
+    }
+}
