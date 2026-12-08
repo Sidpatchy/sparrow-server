@@ -10,6 +10,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -19,6 +23,62 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 class ImportIntegrationTest {
     @TempDir Path root;
+
+    @Test
+    void snapshotUploadStreamsPastTheFormBodyLimit() throws Exception {
+        Path source = root.resolve("upload.sqlite");
+        try (var c = DriverManager.getConnection("jdbc:sqlite:" + source);
+                var s = c.createStatement()) {
+            s.executeUpdate(
+                    """
+                    CREATE TABLE library_sections(id INTEGER, name TEXT, section_type INTEGER);
+                    INSERT INTO library_sections VALUES(3,'Music',8);
+                    CREATE TABLE metadata_items(id INTEGER,library_section_id INTEGER,metadata_type INTEGER);
+                    CREATE TABLE metadata_item_views(account_id INTEGER,library_section_id INTEGER,metadata_type INTEGER);
+                    CREATE TABLE unmodeled_data(value BLOB);
+                    INSERT INTO unmodeled_data VALUES(zeroblob(2000000));
+                    """);
+        }
+        var db = new Database(root.resolve("target.sqlite"));
+        var server =
+                new Server(db, Map.of("alice", "secret", "bob", "secret"), null)
+                        .start("127.0.0.1", 0);
+        try (var http = HttpClient.newHttpClient()) {
+            String base =
+                    "http://127.0.0.1:"
+                            + server.port()
+                            + "/rest/uploadSparrowPlexImport.view?f=json&source=plex&filename=upload.sqlite&p=secret&u=";
+            for (String user : List.of("bob", "alice")) {
+                var response =
+                        http.send(
+                                HttpRequest.newBuilder(URI.create(base + user))
+                                        .header("Content-Type", "application/octet-stream")
+                                        .POST(HttpRequest.BodyPublishers.ofFile(source))
+                                        .build(),
+                                HttpResponse.BodyHandlers.ofString());
+                assertEquals(200, response.statusCode());
+                var result = Responses.JSON.readTree(response.body()).get("subsonic-response");
+                if (user.equals("bob")) {
+                    assertEquals("failed", result.get("status").asText());
+                    assertEquals(50, result.get("error").get("code").asInt());
+                } else {
+                    assertEquals("ok", result.get("status").asText(), response.body());
+                    var staged = result.get("plexImport");
+                    assertEquals(Files.size(source), staged.get("bytes").asLong());
+                    assertEquals(
+                            HexFormat.of()
+                                    .formatHex(
+                                            java.security.MessageDigest.getInstance("SHA-256")
+                                                    .digest(Files.readAllBytes(source))),
+                            staged.get("checksum").asText());
+                    assertEquals("inspected", staged.get("state").asText());
+                    assertTrue(db.read(c -> rows(c, "SELECT * FROM plex_snapshot")).isEmpty());
+                }
+            }
+        } finally {
+            server.stop();
+        }
+    }
 
     @Test
     void selectedPlexSnapshotRetainsUninterpretedDataAndLinksTranscodedEditions() throws Exception {

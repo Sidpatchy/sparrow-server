@@ -833,6 +833,8 @@ final class Server {
 
     static List<String> params(Context ctx, String name) {
         var query = ctx.queryParams(name);
+        // Binary snapshot uploads must never be materialized as form parameters.
+        if ("application/octet-stream".equals(ctx.contentType())) return query;
         return query.isEmpty() ? ctx.formParams(name) : query;
     }
 
