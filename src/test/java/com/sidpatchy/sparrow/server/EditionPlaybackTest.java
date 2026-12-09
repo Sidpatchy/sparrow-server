@@ -25,6 +25,7 @@ import java.security.MessageDigest;
 import java.sql.SQLException;
 import java.util.Base64;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 
 class EditionPlaybackTest {
@@ -534,6 +535,12 @@ class EditionPlaybackTest {
                         .at("/playQueueByIndex/currentIndex")
                         .asInt());
         assertEquals(a, api("alice", "getPlayQueue", "").at("/playQueue/current").asText());
+        assertEquals(70, settingsPost("alice", "savePlayQueueByIndex",
+                "id=" + a + "&id=missing&currentIndex=0").at("/error/code").asInt());
+        var stillSaved = api("alice", "getPlayQueueByIndex", "").path("playQueueByIndex");
+        assertEquals(2, stillSaved.path("currentIndex").asInt());
+        assertEquals(123, stillSaved.path("position").asInt());
+        assertEquals(List.of(a, b, a), stillSaved.path("entry").findValuesAsText("id"));
         assertEquals(0, api("bob", "getPlayQueue", "").at("/playQueue/entry").size());
         api("alice", "createBookmark", "id=" + a + "&position=42&comment=Test");
         assertEquals(
@@ -707,6 +714,8 @@ class EditionPlaybackTest {
             api("alice", "createPodcastChannel", "url=" + url);
             var channel = api("alice", "getPodcasts", "").at("/podcasts/channel/0");
             String episode = channel.at("/episode/0/id").asText();
+            api("alice", "savePlayQueue", "id=" + episode + "&current=" + episode);
+            assertEquals(episode, api("alice", "getPlayQueue", "").at("/playQueue/entry/0/id").asText());
             api("alice", "refreshPodcasts", "");
             assertEquals(
                     episode,

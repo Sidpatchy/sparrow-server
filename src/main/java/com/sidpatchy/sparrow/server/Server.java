@@ -728,7 +728,8 @@ final class Server {
                                 db.read(c -> ListenerLibrary.lifetime(c, user));
                         default -> throw new ApiError(0, "Unsupported endpoint");
                     };
-            Responses.send(ctx, format, db.read(c -> ArtistNames.decorate(c, Annotations.decorate(c, user, result))));
+            Responses.send(ctx, format, result.isEmpty() ? result :
+                    db.read(c -> ArtistNames.decorate(c, Annotations.decorate(c, user, result))));
         } catch (ApiError e) {
             if (method.equals("getTranscodeStream")) {
                 ctx.status(e.code == 40 || e.code == 44 ? 401 : e.code == 50 ? 403 : 400)

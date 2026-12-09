@@ -464,7 +464,7 @@ final class Podcasts {
         return Map.of("podcasts", Map.of("channel", channels));
     }
 
-    private static List<Map<String, Object>> episodes(Connection c, String clause, Object... args)
+    static List<Map<String, Object>> episodes(Connection c, String clause, Object... args)
             throws SQLException {
         var result =
                 rows(
