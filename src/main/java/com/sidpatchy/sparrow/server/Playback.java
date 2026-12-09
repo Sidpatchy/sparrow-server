@@ -9,6 +9,7 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.*;
+import java.util.stream.Gatherers;
 
 final class Playback {
     static List<Map<String, Object>> entries(Connection c, List<String> ids) throws SQLException {
@@ -23,12 +24,41 @@ final class Playback {
 
     private static List<Map<String, Object>> mediaEntries(Connection c, List<String> ids)
             throws SQLException {
-        var result = new ArrayList<Map<String, Object>>();
-        for (String id : ids) {
-            var songs = Catalog.songs(c, "WHERE t.id=?", id);
-            result.add(songs.isEmpty() ? Podcasts.episode(c, id) : songs.getFirst());
+        var entries = new HashMap<String, Map<String, Object>>();
+        for (var batch : batches(ids)) {
+            for (var song : Catalog.songs(c, "WHERE t.id IN " + placeholders(batch), batch.toArray()))
+                entries.put((String) song.get("id"), song);
+            var missing = batch.stream().filter(id -> !entries.containsKey(id)).toList();
+            if (!missing.isEmpty()) {
+                for (var episode : Podcasts.episodes(c, "WHERE p.id IN " + placeholders(missing), missing.toArray()))
+                    entries.put((String) episode.get("id"), episode);
+                if (!entries.keySet().containsAll(missing)) throw new Missing("Podcast episode not found");
+            }
         }
-        return result;
+        return ids.stream().map(entries::get).toList();
+    }
+
+    private static List<List<String>> batches(List<String> ids) {
+        return ids.stream().distinct().gather(Gatherers.windowFixed(400)).toList();
+    }
+
+    private static String placeholders(List<String> ids) {
+        return "(" + String.join(",", Collections.nCopies(ids.size(), "?")) + ")";
+    }
+
+    private static void validateQueue(Connection c, List<String> ids) throws SQLException {
+        // Saving a cursor needs existence checks, not track metadata, artwork or waveforms.
+        for (var batch : batches(ids)) {
+            String values = String.join(",", Collections.nCopies(batch.size(), "(?)"));
+            var missing = rows(c, """
+                    WITH wanted(id) AS (VALUES %s)
+                    SELECT id FROM wanted
+                    WHERE NOT EXISTS (SELECT 1 FROM track t WHERE t.id=wanted.id)
+                      AND NOT EXISTS (SELECT 1 FROM podcast_episode p WHERE p.id=wanted.id)
+                    LIMIT 1
+                    """.formatted(values), batch.toArray());
+            if (!missing.isEmpty()) throw new Missing("Queue entry not found");
+        }
     }
 
     static Map<String, ?> queue(Connection c, String method, String user, Context ctx)
@@ -38,7 +68,7 @@ final class Playback {
             var ids = params(ctx, "id");
             Integer index = null;
             if (!ids.isEmpty()) {
-                mediaEntries(c, ids);
+                validateQueue(c, ids);
                 if (indexed) index = integer(ctx, "currentIndex", null, 0, ids.size() - 1);
                 else {
                     String current = param(ctx, "current");
