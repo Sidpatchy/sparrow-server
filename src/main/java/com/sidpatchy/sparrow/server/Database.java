@@ -39,6 +39,7 @@ final class Database {
             var v9 = script("schema-v9.sql");
             var v10 = script("schema-v10.sql");
             var v11 = script("schema-v11.sql");
+            var v12 = script("schema-v12.sql");
             write(connection -> {
                 int version = (int) one(connection, "PRAGMA user_version").get("user_version");
                 if (version == 0) {
@@ -121,6 +122,12 @@ final class Database {
                         migration.executeUpdate("PRAGMA user_version=11");
                     }
                 }
+                if (version < 12) {
+                    try (var migration = connection.createStatement()) {
+                        migration.executeUpdate(v12);
+                        migration.executeUpdate("PRAGMA user_version=12");
+                    }
+                }
                 return null;
             });
         }
@@ -147,6 +154,7 @@ final class Database {
         var v9 = script("schema-v9.sql");
         var v10 = script("schema-v10.sql");
         var v11 = script("schema-v11.sql");
+        var v12 = script("schema-v12.sql");
         write(c -> {
             try (var s = c.createStatement()) {
                 if (rows(
@@ -210,7 +218,12 @@ final class Database {
                 if (version == 10) {
                     s.executeUpdate(v11);
                     s.executeUpdate("UPDATE sparrow_schema SET version=11");
-                } else if (version != 11) throw new SQLException("Unsupported PostgreSQL schema");
+                    version = 11;
+                }
+                if (version == 11) {
+                    s.executeUpdate(v12);
+                    s.executeUpdate("UPDATE sparrow_schema SET version=12");
+                } else if (version != 12) throw new SQLException("Unsupported PostgreSQL schema");
             }
             return null;
         });
@@ -381,7 +394,9 @@ final class Database {
                                     "oidc_identity",
                                     "oidc_credential",
                                     "web_session",
-                                    "server_setting",
+                                     "server_setting",
+                                     "scan_checkpoint",
+                                     "scan_report",
                                     "station",
                                     "chat_message",
                                     "media_share",
@@ -438,7 +453,7 @@ final class Database {
 
     private static void checkFormat(Connection connection) throws SQLException {
         if (!one(connection, "PRAGMA application_id").get("application_id").equals(APPLICATION_ID)
-                || !List.of(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
+                || !List.of(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)
                         .contains(one(connection, "PRAGMA user_version").get("user_version"))) {
             throw new SQLException("Not a supported Sparrow database");
         }

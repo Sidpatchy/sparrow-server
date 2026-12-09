@@ -41,12 +41,16 @@ final class Catalog {
                 rows(
                         db,
                         """
+                        WITH summary AS (
+                            SELECT g.artist_id,min(t.genre) AS genre,count(DISTINCT t.edition_id) AS album_count
+                            FROM catalog_track t JOIN edition e ON t.edition_id=e.id
+                            JOIN catalog_group g ON e.group_id=g.id
+                            WHERE t.available=1 GROUP BY g.artist_id
+                        )
                         SELECT a.id,a.name,
                            (SELECT 'artist:' || source_artist_id || ':' || revision FROM display_artist_art WHERE artist_id=a.id) AS "coverArt",
-                           (SELECT min(t.genre) FROM catalog_track t JOIN edition e ON t.edition_id=e.id
-                            JOIN catalog_group g ON e.group_id=g.id WHERE g.artist_id=a.id AND t.available=1) AS genre
-                          FROM catalog_artist a WHERE EXISTS(SELECT 1 FROM catalog_group g
-                        JOIN edition e ON e.group_id=g.id JOIN track t ON t.edition_id=e.id AND t.available=1 WHERE g.artist_id=a.id)
+                           summary.genre,summary.album_count AS "albumCount"
+                          FROM summary JOIN catalog_artist a ON a.id=summary.artist_id
                         ORDER BY lower(a.name),a.id
                         """);
         var indexes = new LinkedHashMap<String, List<Map<String, Object>>>();
@@ -85,6 +89,14 @@ final class Catalog {
                 FROM catalog_artist a WHERE a.id=(SELECT primary_id FROM artist_identity WHERE id=?)
                 """,
                 id);
+    }
+
+    static List<Map<String, Object>> artistSummaries(Connection db, String placeholders, Object[] ids)
+            throws SQLException {
+        return rows(db, """
+                SELECT a.id,a.name,(SELECT 'artist:' || source_artist_id || ':' || revision FROM display_artist_art WHERE artist_id=a.id) AS "coverArt"
+                FROM catalog_artist a WHERE a.id IN
+                """ + placeholders, ids);
     }
 
     static List<Map<String, Object>> editions(Connection db, String clause, Object... args)
@@ -126,6 +138,11 @@ final class Catalog {
             track.put("contentType", mime((String) track.get("suffix")));
         }
         return tracks;
+    }
+
+    static List<Map<String, Object>> songPage(Connection db, int count, int offset)
+            throws SQLException {
+        return songs(db, "WHERE t.available=1 ORDER BY t.id LIMIT ? OFFSET ?", count, offset);
     }
 
     static String mime(String suffix) {

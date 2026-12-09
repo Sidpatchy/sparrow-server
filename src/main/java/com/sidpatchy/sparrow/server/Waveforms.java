@@ -45,29 +45,41 @@ final class Waveforms {
     }
 
     static void backfill(Database db, String edition) throws SQLException {
+        backfill(db, edition, path -> {}, (done, total) -> {}, (path, error) ->
+                org.slf4j.LoggerFactory.getLogger(Waveforms.class)
+                        .warn("Waveform analysis failed for {}", path, error));
+    }
+
+    static void backfill(Database db, String edition, java.util.function.Consumer<String> progress,
+                         java.util.function.BiConsumer<Integer, Integer> counts,
+                         java.util.function.BiConsumer<String, Exception> issue) throws SQLException {
         var tracks =
                 db.read(c ->
                         rows(
                                 c,
                                 """
-                                SELECT min(t.id) AS id,t.audio_hash FROM track t WHERE t.available=1 AND t.audio_hash IS NOT NULL
+                                SELECT min(t.id) AS id,min(t.path) AS path,t.audio_hash FROM track t WHERE t.available=1 AND t.audio_hash IS NOT NULL
                                 AND NOT EXISTS(SELECT 1 FROM track_waveform w WHERE w.audio_hash=t.audio_hash AND w.version=?)
                                 AND (cast(? AS TEXT) IS NULL OR t.edition_id=?) GROUP BY t.audio_hash ORDER BY min(t.id)
                                 """,
                                 VERSION,
                                 edition,
                                 edition));
+        int done = 0;
+        counts.accept(done, tracks.size());
         for (var track : tracks) {
             if (Thread.currentThread().isInterrupted()) return;
+            String path = (String) track.get("path");
+            progress.accept(path);
             try {
                 generate(db, (String) track.get("id"), (String) track.get("audio_hash"));
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return;
             } catch (Exception e) {
-                org.slf4j.LoggerFactory.getLogger(Waveforms.class)
-                        .warn("Waveform analysis failed for {}", track.get("id"), e);
+                issue.accept(path, e);
             }
+            counts.accept(++done, tracks.size());
         }
     }
 

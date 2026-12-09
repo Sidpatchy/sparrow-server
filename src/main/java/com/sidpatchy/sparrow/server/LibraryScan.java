@@ -3,30 +3,62 @@ package com.sidpatchy.sparrow.server;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.FileVisitResult;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.io.IOException;
+import java.sql.SQLException;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
 
 final class LibraryScan {
     private final Database db;
     private final AtomicBoolean scanning = new AtomicBoolean();
-    private final AtomicLong count = new AtomicLong();
-    private volatile String failure;
     private volatile Thread worker;
+    private volatile String phase = "Ready to scan";
+    private volatile String current = "";
+    private volatile long startedAt, finishedAt, updatedAt;
+    private long savedAt;
+    private volatile int discovered, completed, unchanged, failed;
+    private volatile int phaseCompleted, phaseTotal;
+    private final List<Issue> issues = new java.util.concurrent.CopyOnWriteArrayList<>();
+    record Issue(String phase, String path, String reason) {}
 
-    LibraryScan(Database db) {
+    LibraryScan(Database db) throws SQLException {
         this.db = db;
+        var saved = db.read(c -> Database.rows(c, "SELECT payload FROM scan_report WHERE id=1"));
+        if (!saved.isEmpty()) {
+            try {
+                var report = Responses.JSON.readTree((String) saved.getFirst().get("payload"));
+                phase = report.path("scanning").asBoolean() ? "Interrupted" : report.path("phase").asText();
+                startedAt = report.path("startedAt").asLong();
+                finishedAt = report.path("finishedAt").asLong();
+                updatedAt = report.path("updatedAt").asLong();
+                if (finishedAt == 0) finishedAt = updatedAt;
+                current = report.path("currentPath").asText();
+                discovered = report.path("discovered").asInt();
+                completed = report.path("completed").asInt();
+                unchanged = report.path("unchanged").asInt();
+                failed = report.path("failed").asInt();
+                phaseCompleted = report.path("phaseCompleted").asInt();
+                phaseTotal = report.path("phaseTotal").asInt();
+                for (var item : report.path("issues"))
+                    issues.add(Responses.JSON.treeToValue(item, Issue.class));
+            } catch (IOException e) {
+                throw new SQLException("Cannot read last scan report", e);
+            }
+        }
     }
 
     private List<String> roots() throws java.sql.SQLException {
-        String configured = System.getenv("SPARROW_MUSIC_ROOTS");
-        if (configured != null)
-            return Arrays.stream(configured.split(java.io.File.pathSeparator))
-                    .filter(root -> !root.isBlank())
-                    .toList();
         return db.read(c -> {
             var rows = Database.rows(c, "SELECT value FROM server_setting WHERE name='musicRoots'");
-            if (rows.isEmpty()) return List.of();
+            if (rows.isEmpty()) {
+                String configured = System.getenv("SPARROW_MUSIC_ROOTS");
+                return configured == null ? List.of() :
+                        Arrays.stream(configured.split(java.io.File.pathSeparator))
+                                .filter(root -> !root.isBlank()).toList();
+            }
             try {
                 return Responses.JSON.readValue(
                         (String) rows.getFirst().get("value"),
@@ -44,12 +76,10 @@ final class LibraryScan {
                         "roots",
                         roots(),
                         "operatorManaged",
-                        System.getenv("SPARROW_MUSIC_ROOTS") != null));
+                        false));
     }
 
     Map<String, ?> setRoots(List<String> requested) throws java.sql.SQLException {
-        if (System.getenv("SPARROW_MUSIC_ROOTS") != null)
-            throw new Server.ApiError(50, "Library roots are managed by the server environment");
         var roots = new LinkedHashSet<String>();
         for (String root : requested) {
             try {
@@ -76,10 +106,11 @@ final class LibraryScan {
     }
 
     Map<String, ?> status() throws java.sql.SQLException {
-        long tracks =
-                scanning.get()
-                        ? count.get()
-                        : db.read(c ->
+        return Map.of("scanStatus", statusFields());
+    }
+
+    private LinkedHashMap<String, Object> statusFields() throws SQLException {
+        long tracks = db.read(c ->
                                 ((Number)
                                                 Database.one(
                                                                 c,
@@ -87,18 +118,67 @@ final class LibraryScan {
                                                                         + " WHERE available=1")
                                                         .get("n"))
                                         .longValue());
+        var result = snapshot();
+        result.put("count", tracks);
+        return result;
+    }
+
+    private LinkedHashMap<String, Object> snapshot() {
         var result = new LinkedHashMap<String, Object>();
         result.put("scanning", scanning.get());
-        result.put("count", tracks);
-        if (failure != null) result.put("error", failure);
+        result.put("phase", phase);
+        result.put("startedAt", startedAt);
+        result.put("finishedAt", finishedAt);
+        result.put("updatedAt", updatedAt);
+        result.put("discovered", discovered);
+        result.put("completed", completed);
+        result.put("unchanged", unchanged);
+        result.put("failed", failed);
+        result.put("phaseCompleted", phaseCompleted);
+        result.put("phaseTotal", phaseTotal);
+        result.put("issueCount", issues.size());
+        if (!issues.isEmpty()) result.put("error", issues.size() + " scan issues");
+        return result;
+    }
+
+    Map<String, ?> report() throws SQLException {
+        var result = statusFields();
+        result.put("currentPath", current);
+        result.put("issues", List.copyOf(issues));
         return Map.of("scanStatus", result);
     }
 
-    synchronized Map<String, ?> start() throws java.sql.SQLException {
+    private void saveReport() throws SQLException {
+        updatedAt = System.currentTimeMillis();
+        savedAt = updatedAt;
+        var report = snapshot();
+        report.put("currentPath", current);
+        report.put("issues", List.copyOf(issues));
+        db.write(c -> {
+            Database.update(c, "INSERT INTO scan_report(id,payload) VALUES(1,?)"
+                    + " ON CONFLICT(id) DO UPDATE SET payload=excluded.payload", PlexImport.json(report));
+            return null;
+        });
+    }
+
+    private void reset() {
+        phase = "Discovering music";
+        current = "";
+        startedAt = updatedAt = System.currentTimeMillis();
+        finishedAt = 0;
+        discovered = completed = unchanged = failed = 0;
+        phaseCompleted = phaseTotal = 0;
+        issues.clear();
+    }
+
+    synchronized Map<String, ?> start() throws SQLException {
+        return start(false);
+    }
+
+    synchronized Map<String, ?> start(boolean full) throws SQLException {
         if (scanning.compareAndSet(false, true)) {
-            count.set(0);
-            failure = null;
-            worker = Thread.startVirtualThread(this::run);
+            reset();
+            worker = Thread.startVirtualThread(() -> run(full));
         }
         return status();
     }
@@ -106,41 +186,81 @@ final class LibraryScan {
     synchronized Map<String, ?> enrich(String scope, String id) throws java.sql.SQLException {
         if (!scanning.compareAndSet(false, true))
             throw new Server.ApiError(10, "A library scan or metadata refresh is already running");
-        count.set(0);
-        failure = null;
+        reset();
         worker =
                 Thread.startVirtualThread(() -> {
                     try {
-                        new OnlineMetadata(db).refresh(scope, id);
+                        phase = "Refreshing online metadata";
+                        saveReport();
+                        new OnlineMetadata(db).refresh(scope, id, this::activity, this::issue);
+                        phase = issues.isEmpty() ? "Completed" : "Completed with issues";
                     } catch (Exception e) {
-                        failure = "Online metadata refresh incomplete; see server log";
+                        issue(id == null ? "Library" : id, e);
+                        phase = "Failed";
                         org.slf4j.LoggerFactory.getLogger(LibraryScan.class)
                                 .warn("Online metadata refresh failed", e);
                     } finally {
-                        scanning.set(false);
+                        finish();
                     }
                 });
         return status();
     }
 
-    private void run() {
+    private void activity(String path) {
+        current = path;
+        updatedAt = System.currentTimeMillis();
+        if (updatedAt - savedAt >= 5000) {
+            try {
+                saveReport();
+            } catch (SQLException e) {
+                org.slf4j.LoggerFactory.getLogger(LibraryScan.class).warn("Cannot checkpoint scan progress", e);
+            }
+        }
+    }
+
+    private void issue(String path, Exception e) {
+        issues.add(new Issue(phase, path, Objects.toString(e.getMessage(), e.getClass().getSimpleName())));
+        org.slf4j.LoggerFactory.getLogger(LibraryScan.class).warn("Scan issue for {}", path, e);
+    }
+
+    private synchronized void finish() {
+        finishedAt = System.currentTimeMillis();
+        scanning.set(false);
         try {
+            saveReport();
+        } catch (SQLException e) {
+            org.slf4j.LoggerFactory.getLogger(LibraryScan.class).warn("Cannot save scan report", e);
+        }
+    }
+
+    private void run(boolean full) {
+        try {
+            saveReport();
             var folders = new LinkedHashSet<Path>();
+            var registeredFolders = new HashSet<Path>();
             var registered =
                     db.read(c -> Database.rows(c, "SELECT id,folder FROM edition ORDER BY folder"));
             for (var row : registered) {
                 Path dir = Path.of((String) row.get("folder"));
-                if (Files.isDirectory(dir)) folders.add(dir);
+                if (Files.isDirectory(dir)) {
+                    folders.add(dir);
+                    registeredFolders.add(dir);
+                }
+                else issue(dir.toString(), new IOException("Previously imported directory is unavailable"));
                 // An absent directory may be an unmounted remote library. Do not retire it
                 // automatically.
             }
             for (String root : roots()) {
-                Path base = Path.of(root).toRealPath();
-                try (var files = Files.walk(base)) {
-                    for (Path path :
-                            files.filter(p -> Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS))
-                                    .filter(EditionImporter::supported)
-                                    .toList()) {
+                try {
+                    Path base = Path.of(root).toRealPath();
+                    Files.walkFileTree(base, new SimpleFileVisitor<>() {
+                        @Override public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+                            activity(dir.toString());
+                            return Thread.currentThread().isInterrupted() ? FileVisitResult.TERMINATE : FileVisitResult.CONTINUE;
+                        }
+                        @Override public FileVisitResult visitFile(Path path, BasicFileAttributes attrs) {
+                            if (!attrs.isRegularFile() || !EditionImporter.supported(path))
+                                return FileVisitResult.CONTINUE;
                         Path folder = path.getParent();
                         if (!folder.equals(base)
                                 && folder.getFileName()
@@ -148,48 +268,108 @@ final class LibraryScan {
                                         .toLowerCase(Locale.ROOT)
                                         .matches("(cd|disc|disk)[ _.-]*\\d+.*"))
                             folder = folder.getParent();
-                        Path candidate = folder;
-                        if (folders.stream().noneMatch(candidate::startsWith)) folders.add(folder);
-                    }
+                            Path candidate = folder;
+                            if (folders.stream().noneMatch(candidate::startsWith)) folders.add(folder);
+                            discovered = folders.size();
+                            return FileVisitResult.CONTINUE;
+                        }
+                        @Override public FileVisitResult visitFileFailed(Path path, IOException error) {
+                            issue(path.toString(), error);
+                            return FileVisitResult.CONTINUE;
+                        }
+                    });
+                } catch (IOException e) {
+                    issue(root, e);
                 }
             }
+            discovered = folders.size();
+            phase = "Indexing albums";
+            var checkpoints = db.read(c -> Database.rows(c, "SELECT folder,fingerprint FROM scan_checkpoint"));
+            var signatures = new HashMap<String, String>();
+            for (var row : checkpoints) signatures.put((String) row.get("folder"), (String) row.get("fingerprint"));
+            Recognition provider = Recognition.configured();
             for (Path folder : folders) {
-                if (Thread.currentThread().isInterrupted()) return;
+                if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+                activity(folder.toString());
                 try {
-                    String id = EditionImporter.scan(db, folder, null);
-                    count.addAndGet(
-                            db.read(c ->
-                                    ((Number)
-                                                    Database.one(
-                                                                    c,
-                                                                    "SELECT count(*) AS n FROM"
-                                                                            + " track WHERE"
-                                                                            + " edition_id=? AND"
-                                                                            + " available=1",
-                                                                    id)
-                                                            .get("n"))
-                                            .longValue()));
+                    String signature = fingerprint(folder);
+                    if (!full && registeredFolders.contains(folder)
+                            && signature.equals(signatures.get(folder.toString()))) {
+                        unchanged++;
+                    } else {
+                        db.write(c -> {
+                            Database.update(c, "DELETE FROM scan_checkpoint WHERE folder=?", folder.toString());
+                            return null;
+                        });
+                        EditionImporter.scan(db, folder, null, null, false, provider, false,
+                                path -> activity(path.toString()));
+                        if (signature.equals(fingerprint(folder))) {
+                            db.write(c -> {
+                                Database.update(c, "INSERT INTO scan_checkpoint VALUES(?,?)"
+                                        + " ON CONFLICT(folder) DO UPDATE SET fingerprint=excluded.fingerprint",
+                                        folder.toString(), signature);
+                                return null;
+                            });
+                        }
+                    }
+                } catch (InterruptedException e) {
+                    throw e;
                 } catch (Exception e) {
-                    failure = "One or more album directories could not be scanned; see server log";
-                    org.slf4j.LoggerFactory.getLogger(LibraryScan.class)
-                            .warn("Scan failed for {}", folder, e);
+                    failed++;
+                    issue(folder.toString(), e);
+                }
+                completed++;
+                saveReport();
+            }
+            phase = "Generating waveforms";
+            saveReport();
+            Waveforms.backfill(db, null, this::activity, (done, total) -> {
+                phaseCompleted = done;
+                phaseTotal = total;
+            }, this::issue);
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            if (ScanSettings.get(db).onlineMetadata()) {
+                try {
+                    phase = "Refreshing online metadata";
+                    phaseCompleted = phaseTotal = 0;
+                    saveReport();
+                    new OnlineMetadata(db).refresh(null, null, this::activity, this::issue);
+                } catch (Exception e) {
+                    issue("Library", e);
                 }
             }
-            if (!Boolean.parseBoolean(System.getenv("SPARROW_OFFLINE"))) {
-                try {
-                    new OnlineMetadata(db).refresh(null, null);
-                } catch (Exception e) {
-                    failure = "Online metadata refresh incomplete; see server log";
-                    org.slf4j.LoggerFactory.getLogger(LibraryScan.class)
-                            .warn("Online metadata refresh failed", e);
-                }
-            }
+            phase = issues.isEmpty() ? "Completed" : "Completed with issues";
+        } catch (InterruptedException e) {
+            phase = "Interrupted";
+            Thread.currentThread().interrupt();
         } catch (Exception e) {
-            failure = "Library scan failed; see server log";
-            org.slf4j.LoggerFactory.getLogger(LibraryScan.class).warn("Library scan failed", e);
+            phase = "Failed";
+            issue(current, e);
         } finally {
-            scanning.set(false);
+            finish();
         }
+    }
+
+    private static String fingerprint(Path folder) throws Exception {
+        var digest = java.security.MessageDigest.getInstance("SHA-256");
+        try (var paths = Files.walk(folder)) {
+            for (Path path : paths.sorted().toList()) {
+                var attrs = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                String value = path + "\0" + attrs.size() + "\0" + attrs.lastModifiedTime() + "\0";
+                digest.update(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+        }
+        // Artist portraits can live above the album directory.
+        for (Path parent = folder.getParent(); parent != null; parent = parent.getParent())
+            for (String name : List.of("artist.jpg", "artist.jpeg", "artist.png")) {
+                Path path = parent.resolve(name);
+                if (Files.exists(path)) {
+                    var attrs = Files.readAttributes(path, BasicFileAttributes.class);
+                    digest.update((path + "\0" + attrs.size() + "\0" + attrs.lastModifiedTime() + "\0")
+                            .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                }
+            }
+        return HexFormat.of().formatHex(digest.digest());
     }
 
     void stop() {

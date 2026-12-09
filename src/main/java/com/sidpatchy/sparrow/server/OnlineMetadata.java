@@ -29,6 +29,16 @@ final class OnlineMetadata {
     }
 
     void refresh(String scope, String id) throws Exception {
+        var failures = new ArrayList<Exception>();
+        refresh(scope, id, path -> {}, (path, e) -> {
+            failures.add(e);
+            org.slf4j.LoggerFactory.getLogger(OnlineMetadata.class).warn("Metadata failed for {}", path, e);
+        });
+        if (!failures.isEmpty()) throw new IOException(failures.size() + " online metadata lookups failed", failures.getFirst());
+    }
+
+    void refresh(String scope, String id, java.util.function.Consumer<String> progress,
+                 java.util.function.BiConsumer<String, Exception> issue) throws Exception {
         boolean all = scope == null;
         var groups =
                 db.read(c ->
@@ -49,13 +59,14 @@ final class OnlineMetadata {
                                                         ? " AND a.id=? AND a.musicbrainz_id IS NULL"
                                                         : " AND e.id=?"),
                                 all ? new Object[0] : new Object[] {id}));
-        int failures = 0;
         for (var group : groups) {
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            String path = "Release: " + group.get("title");
+            progress.accept(path);
             try {
                 enrichGroup(group);
             } catch (IOException e) {
-                failures++;
-                log("Release", group.get("title"), e);
+                issue.accept(path, e);
             }
         }
         var editions =
@@ -78,11 +89,13 @@ final class OnlineMetadata {
                                         ? new Object[] {id}
                                         : new Object[0]));
         for (var edition : editions) {
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            String path = "Cover: " + edition.get("folder");
+            progress.accept(path);
             try {
                 covers(edition, !all);
             } catch (IOException e) {
-                failures++;
-                log("Cover", edition.get("folder"), e);
+                issue.accept(path, e);
             }
         }
         var artists =
@@ -105,15 +118,15 @@ final class OnlineMetadata {
                                         ? new Object[] {id}
                                         : new Object[0]));
         for (var artist : artists) {
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            String path = "Portrait: " + artist.get("name");
+            progress.accept(path);
             try {
                 portraits(artist, !all);
             } catch (IOException e) {
-                failures++;
-                log("Portrait", artist.get("name"), e);
+                issue.accept(path, e);
             }
         }
-        if (failures > 0)
-            throw new IOException(failures + " online metadata lookups failed; see server log");
     }
 
     private void enrichGroup(Map<String, Object> group) throws Exception {

@@ -53,6 +53,7 @@ class ImportIntegrationTest {
                         http.send(
                                 HttpRequest.newBuilder(URI.create(base + user))
                                         .header("Content-Type", "application/octet-stream")
+                                        .expectContinue(true)
                                         .POST(HttpRequest.BodyPublishers.ofFile(source))
                                         .build(),
                                 HttpResponse.BodyHandlers.ofString());

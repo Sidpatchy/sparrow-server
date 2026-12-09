@@ -775,10 +775,52 @@ class EditionPlaybackTest {
         }
         assertEquals(
                 1, api("alice", "getAlbumList2", "type=newest").at("/albumList2/album").size());
+        var report = api("alice", "getSparrowScanReport", "").get("scanStatus");
+        assertEquals("Completed", report.get("phase").asText());
+        assertEquals(1, report.get("completed").asInt());
+        assertEquals(0, report.get("failed").asInt());
+        var denied = client.send(HttpRequest.newBuilder(uri("bob", "getSparrowScanReport", "")).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(50, Responses.JSON.readTree(denied.body()).at("/subsonic-response/error/code").asInt());
+        Path bad = Files.createDirectory(library.resolve("broken"));
+        Files.writeString(bad.resolve("broken.flac"), "not audio");
+        api("alice", "startScan", "");
+        deadline = System.nanoTime() + java.time.Duration.ofSeconds(30).toNanos();
+        while (api("alice", "getScanStatus", "").at("/scanStatus/scanning").asBoolean()) {
+            assertTrue(System.nanoTime() < deadline, "Incremental scan did not finish");
+            Thread.sleep(100);
+        }
+        report = api("alice", "getSparrowScanReport", "").get("scanStatus");
+        assertEquals(1, report.get("unchanged").asInt());
+        assertEquals(1, report.get("failed").asInt());
+        assertEquals(bad.toString(), report.at("/issues/0/path").asText());
+        assertFalse(report.at("/issues/0/reason").asText().isBlank());
+        assertEquals("Completed with issues", report.get("phase").asText());
+        assertEquals(report.get("issues"), Responses.JSON.valueToTree(new LibraryScan(db).report()).at("/scanStatus/issues"));
+        assertEquals(50, settingsPost("bob", "setSparrowScanSettings", "scanOnStart=false&onlineMetadata=false").at("/error/code").asInt());
+        assertFalse(settingsPost("alice", "setSparrowScanSettings", "scanOnStart=false&onlineMetadata=false").at("/scanSettings/scanOnStart").asBoolean());
         Path snapshot = root.resolve("library-settings.sqlite");
         db.exportSnapshot(snapshot);
         assertEquals(
                 new LibraryScan(db).settings(), new LibraryScan(new Database(snapshot)).settings());
+    }
+
+    @Test
+    void opusAndRomanizedArtistBrowseKeepIdentity() throws Exception {
+        Path album = Files.createDirectory(root.resolve("opus"));
+        var process = new ProcessBuilder("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+                "-c:a", "libopus", "-metadata", "artist=Би-2", "-metadata", "album_artist=Би-2",
+                "-metadata", "album=Example", "-metadata", "title=Track", album.resolve("01.opus").toString())
+                .redirectError(ProcessBuilder.Redirect.INHERIT).start();
+        assertEquals(0, process.waitFor());
+        String edition = EditionImporter.scan(db, album, null);
+        var data = api("alice", "getAlbum", "id=" + edition).get("album");
+        String artist = data.get("artistId").asText();
+        assertEquals("Би-2", data.get("artist").asText());
+        assertEquals("Bi-2", data.get("sparrowRomanizedArtist").asText());
+        assertEquals("Bi-2", data.at("/song/0/sparrowRomanizedArtist").asText());
+        assertEquals(artist, api("alice", "search3", "query=Bi-2").at("/searchResult3/artist/0/id").asText());
+        assertEquals("Би-2", api("alice", "getArtist", "id=" + artist).at("/artist/name").asText());
     }
 
     @Test

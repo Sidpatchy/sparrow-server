@@ -21,7 +21,20 @@ final class CatalogSearch implements AutoCloseable {
 
     record Page(int offset, int count) {}
 
-    synchronized Map<String, ?> search(Connection db, String text, Map<String, Page> pages)
+    Map<String, ?> search(Connection db, String text, Map<String, Page> pages)
+            throws SQLException {
+        if ((text.isBlank() || text.equals("\"\""))
+                && pages.get("artist").count() == 0
+                && pages.get("album").count() == 0) {
+            Page songs = pages.get("song");
+            return Map.of("searchResult3", Map.of(
+                    "artist", List.of(), "album", List.of(),
+                    "song", Catalog.songPage(db, songs.count(), songs.offset())));
+        }
+        return indexedSearch(db, text, pages);
+    }
+
+    private synchronized Map<String, ?> indexedSearch(Connection db, String text, Map<String, Page> pages)
             throws SQLException {
         try {
             long current =
@@ -68,16 +81,20 @@ final class CatalogSearch implements AutoCloseable {
                                 .build();
                 var hits = searcher.search(filtered, limit).scoreDocs;
                 var stored = reader.storedFields();
-                for (int i = offset; i < hits.length; i++) {
-                    String id = stored.document(hits[i].doc).get("id");
-                    matches.add(
-                            switch (kind) {
-                                case "artist" -> Catalog.artistSummary(db, id);
-                                case "album" -> Catalog.editions(db, "WHERE id=?", id).getFirst();
-                                case "song" -> Catalog.songs(db, "WHERE t.id=?", id).getFirst();
-                                default -> throw new IllegalArgumentException(kind);
-                            });
-                }
+                var ids = new ArrayList<String>();
+                for (int i = offset; i < hits.length; i++)
+                    ids.add(stored.document(hits[i].doc).get("id"));
+                if (ids.isEmpty()) continue;
+                String in = "(" + String.join(",", Collections.nCopies(ids.size(), "?")) + ")";
+                List<Map<String, Object>> found = switch (kind) {
+                    case "artist" -> Catalog.artistSummaries(db, in, ids.toArray());
+                    case "album" -> Catalog.editions(db, "WHERE id IN " + in, ids.toArray());
+                    case "song" -> Catalog.songs(db, "WHERE t.id IN " + in, ids.toArray());
+                    default -> throw new IllegalArgumentException(kind);
+                };
+                var byId = new HashMap<String, Map<String, Object>>();
+                for (var row : found) byId.put((String) row.get("id"), row);
+                for (String id : ids) if (byId.containsKey(id)) matches.add(byId.get(id));
             }
             return Map.of("searchResult3", result);
         } catch (IOException e) {
@@ -94,7 +111,7 @@ final class CatalogSearch implements AutoCloseable {
                         writer,
                         "artist",
                         """
-                         SELECT i.primary_id,a.name || CASE WHEN a.name<>original.name THEN ' ' || original.name ELSE '' END
+                          SELECT i.primary_id,a.name || CASE WHEN a.name<>original.name THEN ' ' || original.name ELSE '' END,a.name
                          FROM artist_identity i JOIN catalog_artist a ON a.id=i.id JOIN artist original ON original.id=i.id
                          WHERE EXISTS(SELECT 1 FROM catalog_group g JOIN edition e ON e.group_id=g.id
                          JOIN track t ON t.edition_id=e.id WHERE t.available=1 AND g.artist_id=i.primary_id)
@@ -106,7 +123,7 @@ final class CatalogSearch implements AutoCloseable {
                         "album",
                         """
                          SELECT e.id,g.title || ' ' || a.name ||
-                         CASE WHEN raw_group.artist_id<>g.artist_id THEN ' ' || original.name ELSE '' END || ' ' || e.label
+                          CASE WHEN raw_group.artist_id<>g.artist_id THEN ' ' || original.name ELSE '' END || ' ' || e.label,a.name
                          FROM catalog_edition e JOIN catalog_group g ON e.group_id=g.id
                          JOIN album_group raw_group ON raw_group.id=g.id JOIN artist original ON original.id=raw_group.artist_id
                          JOIN catalog_artist a ON a.id=g.artist_id WHERE EXISTS(SELECT 1 FROM track t WHERE t.edition_id=e.id AND t.available=1) ORDER BY e.id
@@ -117,7 +134,7 @@ final class CatalogSearch implements AutoCloseable {
                         "song",
                         """
                          SELECT t.id,t.title || ' ' || t.artist ||
-                         CASE WHEN t.artist<>raw_track.artist THEN ' ' || raw_track.artist ELSE '' END || ' ' || g.title
+                          CASE WHEN t.artist<>raw_track.artist THEN ' ' || raw_track.artist ELSE '' END || ' ' || g.title,t.artist
                          FROM catalog_track t JOIN track raw_track ON raw_track.id=t.id JOIN edition e ON e.id=t.edition_id
                          JOIN catalog_group g ON g.id=e.group_id WHERE t.available=1 ORDER BY t.id
                         """);
@@ -135,6 +152,7 @@ final class CatalogSearch implements AutoCloseable {
 
     private void add(Connection db, IndexWriter writer, String kind, String sql)
             throws SQLException, IOException {
+        var names = ArtistNames.names(db);
         try (var statement = db.createStatement()) {
             statement.setFetchSize(500);
             try (var rows = statement.executeQuery(sql)) {
@@ -149,7 +167,13 @@ final class CatalogSearch implements AutoCloseable {
                         doc.add(new StringField("kind", kind, Field.Store.NO));
                         previousId = id;
                     }
-                    doc.add(new TextField("text", rows.getString(2), Field.Store.NO));
+                    String text = rows.getString(2);
+                    doc.add(new TextField("text", text, Field.Store.NO));
+                    String romanized = ArtistNames.romanize(text);
+                    if (!romanized.equals(text))
+                        doc.add(new TextField("text", romanized, Field.Store.NO));
+                    String alias = names.alternate(kind.equals("artist") ? id : null, rows.getString(3));
+                    if (!text.contains(alias)) doc.add(new TextField("text", alias, Field.Store.NO));
                 }
                 if (doc != null) writer.addDocument(doc);
             }

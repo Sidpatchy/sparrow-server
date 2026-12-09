@@ -271,6 +271,12 @@ when no web distribution is configured.
 For an unattended deployment, set `SPARROW_MUSIC_ROOTS` to the mounted music
 directory and `SPARROW_SCAN_ON_START=true` to begin scanning asynchronously
 when the server starts, even before the first administrator is created.
+Administrators can override these defaults in Settings → Server, including
+whether automatic scans fetch online metadata. The scan report tracks discovery,
+indexing, waveform generation and online refresh, with persistent per-item
+errors. Incremental scans skip successfully indexed directories with unchanged
+file signatures; use **Full verification scan** to recheck file contents.
+An inaccessible directory is reported without retiring its existing tracks.
 
 ## API
 

@@ -74,6 +74,14 @@ final class EditionImporter {
             boolean identify,
             Recognition provider)
             throws Exception {
+        return scan(database, directory, label, relocatedEdition, identify, provider, true, path -> {});
+    }
+
+    static String scan(
+            Database database, Path directory, String label, String relocatedEdition,
+            boolean identify, Recognition provider, boolean waveforms,
+            java.util.function.Consumer<Path> progress)
+            throws Exception {
         Path folder = directory.toRealPath();
         if (!Files.isDirectory(folder))
             throw new IllegalArgumentException("Expected one edition directory");
@@ -84,6 +92,8 @@ final class EditionImporter {
                             .filter(EditionImporter::supported)
                             .sorted()
                             .toList()) {
+                if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+                progress.accept(path);
                 songs.add(readSong(database, path));
             }
         }
@@ -101,7 +111,7 @@ final class EditionImporter {
             evidence =
                     (com.fasterxml.jackson.databind.node.ObjectNode) Responses.JSON.readTree(saved);
         } else if (!songs.isEmpty()
-                && (identify || !Boolean.parseBoolean(System.getenv("SPARROW_OFFLINE")))) {
+                && (identify || ScanSettings.get(database).onlineMetadata())) {
             try {
                 evidence = provider.identify(songs);
             } catch (java.io.IOException e) {
@@ -232,7 +242,7 @@ final class EditionImporter {
                             System.currentTimeMillis());
                     return edition;
                 });
-        Waveforms.backfill(database, scanned);
+        if (waveforms) Waveforms.backfill(database, scanned);
         return scanned;
     }
 
@@ -250,9 +260,16 @@ final class EditionImporter {
             for (var type : group.path("secondary-types")) types.add(type.asText());
         }
         if (types.isEmpty() && !songs.isEmpty()) {
-            var tag = AudioFileIO.read(songs.getFirst().path().toFile()).getTag();
-            if (tag != null)
-                for (String value : tag.getAll(FieldKey.MUSICBRAINZ_RELEASE_TYPE))
+            Path path = songs.getFirst().path();
+            List<String> values;
+            if (OpusTags.supports(path)) {
+                String type = OpusTags.read(path).text("RELEASETYPE");
+                values = type == null ? List.of() : List.of(type);
+            } else {
+                var tag = AudioFileIO.read(path.toFile()).getTag();
+                values = tag == null ? List.of() : tag.getAll(FieldKey.MUSICBRAINZ_RELEASE_TYPE);
+            }
+            for (String value : values)
                     for (String type : value.split("[;,/]"))
                         if (!type.isBlank()) types.add(type.strip());
         }
@@ -265,8 +282,9 @@ final class EditionImporter {
 
     private static Song readSong(Database database, Path path) throws Exception {
         var modified = Files.getLastModifiedTime(path);
-        var file = AudioFileIO.read(path.toFile());
-        var tag = file.getTag();
+        var opus = OpusTags.supports(path) ? OpusTags.read(path) : null;
+        var file = opus == null ? AudioFileIO.read(path.toFile()) : null;
+        var tag = file == null ? null : file.getTag();
         var digest = MessageDigest.getInstance("SHA-256");
         long bytes;
         try (var input = new DigestInputStream(Files.newInputStream(path), digest)) {
@@ -288,6 +306,18 @@ final class EditionImporter {
                                 (String) cached.getFirst().get("sonic_features"));
         if (!modified.equals(Files.getLastModifiedTime(path)) || bytes != Files.size(path)) {
             throw new IllegalStateException("File changed during import: " + path);
+        }
+        if (opus != null) {
+            return new Song(path, hash, audio, bytes, suffix(path),
+                    opus.text("TITLE"), opus.text("ARTIST"), opus.text("ALBUMARTIST"), opus.text("ALBUM"),
+                    number(opus.text("DATE")), number(opus.text("ORIGINALDATE")),
+                    opus.text("MUSICBRAINZ_ALBUMID"), opus.text("MUSICBRAINZ_RELEASEGROUPID"),
+                    opus.text("MUSICBRAINZ_TRACKID"), opus.text("MUSICBRAINZ_RELEASETRACKID"),
+                    Objects.requireNonNullElse(number(opus.text("DISCNUMBER")), 1),
+                    Objects.requireNonNullElse(number(opus.text("TRACKNUMBER")), 0),
+                    (int) opus.format().path("duration").asDouble(),
+                    positive(opus.stream().path("sample_rate").asInt()), null,
+                    positive(opus.format().path("bit_rate").asInt() / 1000));
         }
         return new Song(
                 path,
@@ -352,7 +382,10 @@ final class EditionImporter {
         var values = songs.stream().map(field).filter(Objects::nonNull).distinct().toList();
         if (values.size() > 1)
             throw new IllegalArgumentException(
-                    "Conflicting " + name + " tags; import one edition at a time");
+                    "Conflicting " + name + " tags: " + values + ". Files: "
+                            + songs.stream().filter(song -> field.apply(song) != null)
+                                    .map(song -> song.path().getFileName() + " = " + field.apply(song))
+                                    .collect(Collectors.joining("; ")));
         return values.isEmpty() ? null : values.getFirst();
     }
 

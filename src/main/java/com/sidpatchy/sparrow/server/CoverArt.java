@@ -52,6 +52,7 @@ record CoverArt(String mime, byte[] bytes) {
             }
         }
         for (var song : songs) {
+            if (OpusTags.supports(song.path())) continue;
             var tag = AudioFileIO.read(song.path().toFile()).getTag();
             if (tag != null && tag.getFirstArtwork() != null) {
                 var art = identify(tag.getFirstArtwork().getBinaryData());

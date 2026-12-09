@@ -23,9 +23,10 @@ record Lyrics(String genre, String plain, String synced, List<Layer> layers) {
     private static final Pattern OFFSET = Pattern.compile("(?im)^\\[offset:([+-]?\\d+)]");
 
     static Lyrics read(Path path) throws Exception {
-        var tag = AudioFileIO.read(path.toFile()).getTag();
-        String genre = tag == null ? null : tag.getFirst(FieldKey.GENRE);
-        String plain = tag == null ? null : tag.getFirst(FieldKey.LYRICS);
+        var opus = OpusTags.supports(path) ? OpusTags.read(path) : null;
+        var tag = opus == null ? AudioFileIO.read(path.toFile()).getTag() : null;
+        String genre = opus != null ? opus.text("GENRE") : tag == null ? null : tag.getFirst(FieldKey.GENRE);
+        String plain = opus != null ? opus.text("LYRICS") : tag == null ? null : tag.getFirst(FieldKey.LYRICS);
         String name = path.getFileName().toString();
         String stem = name.substring(0, name.lastIndexOf('.'));
         Path sidecar = path.resolveSibling(stem + ".lrc");

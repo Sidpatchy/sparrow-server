@@ -33,7 +33,18 @@ record Audio(String hash, String features) {
         double[] gains = Arrays.stream(cutoffs).map(f -> 1 - Math.exp(-2 * Math.PI * f / rate)).toArray();
         double[] filter = new double[4], energy = new double[5];
         long frames = 0;
-        var process = ffmpeg(file, "-c:a", "pcm_s32le", "-f", "s32le", "pipe:1");
+        var process = ffmpegBuilder(file, "-c:a", "pcm_s32le", "-f", "s32le", "pipe:1").start();
+        var diagnostic = new java.io.ByteArrayOutputStream();
+        Thread stderr = Thread.startVirtualThread(() -> {
+            try (var input = process.getErrorStream()) {
+                byte[] buffer = new byte[4096];
+                int size;
+                while ((size = input.read(buffer)) != -1) {
+                    int remaining = 8192 - diagnostic.size();
+                    if (remaining > 0) diagnostic.write(buffer, 0, Math.min(size, remaining));
+                }
+            } catch (IOException ignored) {}
+        });
         try (var in = process.getInputStream()) {
             byte[] block = new byte[4096 * 4 * channels];
             int size;
@@ -54,7 +65,11 @@ record Audio(String hash, String features) {
                     frames++;
                 }
             }
-            if (process.waitFor() != 0 || frames == 0) throw new IOException("Cannot decode " + file);
+            int exit = process.waitFor();
+            stderr.join();
+            if (exit != 0 || frames == 0)
+                throw new IOException("Cannot decode " + file + ": "
+                        + diagnostic.toString(StandardCharsets.UTF_8).strip());
         } finally {
             process.destroyForcibly();
         }
@@ -66,10 +81,14 @@ record Audio(String hash, String features) {
     }
 
     static Process ffmpeg(Path path, String... output) throws IOException {
+        return ffmpegBuilder(path, output).redirectError(ProcessBuilder.Redirect.INHERIT).start();
+    }
+
+    private static ProcessBuilder ffmpegBuilder(Path path, String... output) {
         var args = new ArrayList<>(List.of("ffmpeg", "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist",
                 "file,pipe", "-i", path.toString(), "-map", "0:a:0", "-map_metadata", "-1"));
         args.addAll(List.of(output));
-        return new ProcessBuilder(args).redirectError(ProcessBuilder.Redirect.INHERIT).start();
+        return new ProcessBuilder(args);
     }
 
     static String output(Process process) throws IOException, InterruptedException {

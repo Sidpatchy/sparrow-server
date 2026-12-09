@@ -16,7 +16,7 @@ final class MetadataEditor {
 
     private static final Map<String, Scope> SCOPES =
             Map.of(
-                    "artist", new Scope("artist", Map.of("name", "name")),
+                    "artist", new Scope("artist", Map.of("name", "name", "romanizedName", "romanizedName")),
                     "release",
                             new Scope(
                                     "album_group",
@@ -56,6 +56,8 @@ final class MetadataEditor {
         var fields = new LinkedHashMap<String, Object>();
         for (var entry : definition.fields().entrySet()) {
             var value = detected.get(entry.getValue());
+            if (entry.getKey().equals("romanizedName"))
+                value = ArtistNames.romanize((String) detected.get("name"));
             var field = new LinkedHashMap<String, String>();
             if (value != null) field.put("detected", value.toString());
             var overrides =
@@ -229,7 +231,7 @@ final class MetadataEditor {
     private static void validate(String field, String value) {
         if (value.length() > 4096 || value.indexOf('\0') >= 0)
             throw new ApiError(10, "Invalid metadata value");
-        if (Set.of("name", "title", "artist", "label").contains(field) && value.isBlank())
+        if (Set.of("name", "title", "artist", "label", "romanizedName").contains(field) && value.isBlank())
             throw new ApiError(10, "This field cannot be blank");
         if (Set.of("year", "originalYear", "disc", "position").contains(field)) {
             try {

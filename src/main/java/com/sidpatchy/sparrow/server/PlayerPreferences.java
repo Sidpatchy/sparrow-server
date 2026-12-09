@@ -139,7 +139,7 @@ final class PlayerPreferences {
     private static void validate(String name, String value) {
         boolean valid =
                 switch (name) {
-                    case "tabLabels", "coverMotion", "largeArtistCovers", "groupArtistReleases" ->
+                    case "tabLabels", "coverMotion", "largeArtistCovers", "groupArtistReleases", "romanizedArtists" ->
                             Set.of("true", "false").contains(value);
                     case "backgroundSaturation" ->
                             value.matches("[0-9]{1,3}") && Integer.parseInt(value) <= 100;

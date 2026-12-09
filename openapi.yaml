@@ -3486,6 +3486,36 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/GetScanStatus'}
         '500': {description: Unexpected internal failure (may be a non-Subsonic HTTP response).}
+  /rest/getSparrowScanReport:
+    get:
+      tags: [System]
+      operationId: getSparrowScanReport
+      summary: Administrator scan activity and persisted issue details.
+      responses:
+        '200': {$ref: '#/components/responses/GetScanStatus'}
+  /rest/getSparrowScanSettings:
+    get:
+      tags: [System]
+      operationId: getSparrowScanSettings
+      summary: Administrator scan policy.
+      responses:
+        '200': {$ref: '#/components/responses/SparrowScanSettings'}
+  /rest/setSparrowScanSettings:
+    post:
+      tags: [System]
+      operationId: setSparrowScanSettings
+      summary: Persist startup scanning and automatic online metadata policy.
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [scanOnStart, onlineMetadata]
+              properties:
+                scanOnStart: {type: boolean}
+                onlineMetadata: {type: boolean}
+      responses:
+        '200': {$ref: '#/components/responses/SparrowScanSettings'}
   /rest/getSparrowListeningChart:
     get:
       tags: [Music]
@@ -7699,6 +7729,28 @@ components:
           schema: {$ref: '#/components/schemas/GetScanStatusEnvelope'}
         application/javascript:
           schema: {type: string, description: JSONP callback wrapper.}
+    SparrowScanSettings:
+      description: Administrator scan policy.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [subsonic-response]
+            properties:
+              subsonic-response:
+                oneOf:
+                - {$ref: '#/components/schemas/Failure'}
+                - allOf:
+                  - {$ref: '#/components/schemas/Success'}
+                  - type: object
+                    required: [scanSettings]
+                    properties:
+                      scanSettings:
+                        type: object
+                        required: [scanOnStart, onlineMetadata]
+                        properties:
+                          scanOnStart: {type: boolean}
+                          onlineMetadata: {type: boolean}
     StartScan:
       description: Subsonic response; check status even when HTTP status is 200.
       content:
@@ -9597,6 +9649,27 @@ components:
         error:
           type: string
           xml: {attribute: true}
+        phase: {type: string}
+        startedAt: {type: integer}
+        finishedAt: {type: integer}
+        updatedAt: {type: integer}
+        discovered: {type: integer}
+        completed: {type: integer}
+        unchanged: {type: integer}
+        failed: {type: integer}
+        phaseCompleted: {type: integer}
+        phaseTotal: {type: integer}
+        issueCount: {type: integer}
+        currentPath: {type: string}
+        issues:
+          type: array
+          items:
+            type: object
+            required: [phase, path, reason]
+            properties:
+              phase: {type: string}
+              path: {type: string}
+              reason: {type: string}
     RadioStation:
       type: object
       required: [id, name, streamUrl]

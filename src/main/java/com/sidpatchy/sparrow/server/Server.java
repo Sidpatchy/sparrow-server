@@ -43,8 +43,15 @@ final class Server {
     }
 
     Javalin start(String host, int port) {
+        boolean startupScan;
+        try {
+            startupScan = ScanSettings.get(db).scanOnStart();
+        } catch (SQLException e) {
+            throw new IllegalStateException("Cannot load scan settings", e);
+        }
         Thread waveformBackfill =
                 Thread.startVirtualThread(() -> {
+                    if (startupScan) return;
                     try {
                         Waveforms.backfill(db, null);
                     } catch (SQLException e) {
@@ -104,7 +111,7 @@ final class Server {
                                     "/auth/credentials/{id}", ctx -> oidcRoute(ctx, "revoke"));
                         })
                 .start(host, port);
-        if (Boolean.parseBoolean(System.getenv("SPARROW_SCAN_ON_START"))) {
+        if (startupScan) {
             try {
                 scanner.start();
             } catch (SQLException e) {
@@ -197,6 +204,8 @@ final class Server {
                                 "sparrowOnlineArtwork",
                                 "sparrowArtistMerge",
                                 "sparrowManagement",
+                                "sparrowScanReport",
+                                "sparrowScanSettings",
                                 "sparrowWebSession"))
                     extensions.add(Map.of("name", name, "versions", List.of(1)));
                 extensions.add(Map.of("name", "songLyrics", "versions", List.of(1, 2)));
@@ -326,6 +335,22 @@ final class Server {
                                 "refreshPodcasts" ->
                                 podcasts.handle(method, user, ctx);
                         case "getScanStatus" -> scanner.status();
+                        case "getSparrowScanReport" -> {
+                            accounts.requireRole(user, "admin");
+                            yield scanner.report();
+                        }
+                        case "getSparrowScanSettings", "setSparrowScanSettings" -> {
+                            accounts.requireRole(user, "admin");
+                            if (method.startsWith("set")) {
+                                MetadataEditor.requirePost(ctx);
+                                String startup = required(ctx, "scanOnStart");
+                                String online = required(ctx, "onlineMetadata");
+                                if (!Set.of("true", "false").contains(startup) || !Set.of("true", "false").contains(online))
+                                    throw new ApiError(10, "Expected true or false");
+                                yield ScanSettings.set(db, Boolean.parseBoolean(startup), Boolean.parseBoolean(online)).response();
+                            }
+                            yield ScanSettings.get(db).response();
+                        }
                         case "getSparrowLibraryOverview" ->
                                 db.read(c -> LibraryExperience.overview(c, user));
                         case "getSparrowListeningChart" ->
@@ -431,7 +456,7 @@ final class Server {
                         }
                         case "startScan" -> {
                             accounts.requireRole(user, "admin");
-                            yield scanner.start();
+                            yield scanner.start("true".equals(param(ctx, "full")));
                         }
                         case "getUser",
                                 "getUsers",
@@ -632,7 +657,7 @@ final class Server {
                                 db.read(c -> ListenerLibrary.lifetime(c, user));
                         default -> throw new ApiError(0, "Unsupported endpoint");
                     };
-            Responses.send(ctx, format, db.read(c -> Annotations.decorate(c, user, result)));
+            Responses.send(ctx, format, db.read(c -> ArtistNames.decorate(c, Annotations.decorate(c, user, result))));
         } catch (ApiError e) {
             if (method.equals("getTranscodeStream")) {
                 ctx.status(e.code == 40 || e.code == 44 ? 401 : e.code == 50 ? 403 : 400)
