@@ -10,6 +10,9 @@ import java.io.IOException;
 import java.sql.SQLException;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ExecutorCompletionService;
+import java.util.concurrent.ConcurrentHashMap;
 
 final class LibraryScan {
     private final Database db;
@@ -21,6 +24,7 @@ final class LibraryScan {
     private long savedAt;
     private volatile int discovered, completed, unchanged, failed;
     private volatile int phaseCompleted, phaseTotal;
+    private final Map<Path, String> activeFiles = new ConcurrentHashMap<>();
     private final List<Issue> issues = new java.util.concurrent.CopyOnWriteArrayList<>();
     record Issue(String phase, String path, String reason) {}
 
@@ -148,7 +152,7 @@ final class LibraryScan {
         return Map.of("scanStatus", result);
     }
 
-    private void saveReport() throws SQLException {
+    private synchronized void saveReport() throws SQLException {
         updatedAt = System.currentTimeMillis();
         savedAt = updatedAt;
         var report = snapshot();
@@ -169,6 +173,7 @@ final class LibraryScan {
         discovered = completed = unchanged = failed = 0;
         phaseCompleted = phaseTotal = 0;
         issues.clear();
+        activeFiles.clear();
     }
 
     synchronized Map<String, ?> start() throws SQLException {
@@ -206,7 +211,7 @@ final class LibraryScan {
         return status();
     }
 
-    private void activity(String path) {
+    private synchronized void activity(String path) {
         current = path;
         updatedAt = System.currentTimeMillis();
         if (updatedAt - savedAt >= 5000) {
@@ -287,39 +292,33 @@ final class LibraryScan {
             var checkpoints = db.read(c -> Database.rows(c, "SELECT folder,fingerprint FROM scan_checkpoint"));
             var signatures = new HashMap<String, String>();
             for (var row : checkpoints) signatures.put((String) row.get("folder"), (String) row.get("fingerprint"));
-            Recognition provider = Recognition.configured();
-            for (Path folder : folders) {
-                if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-                activity(folder.toString());
+            Recognition provider = Recognition.configured(db);
+            int workers = ScanSettings.get(db).workers();
+            if (folders.stream().anyMatch(folder -> folders.stream()
+                    .anyMatch(other -> !folder.equals(other) && folder.startsWith(other)))) workers = 1;
+            try (var pool = Executors.newFixedThreadPool(workers)) {
+                var results = new ExecutorCompletionService<ScanResult>(pool);
+                for (Path folder : folders)
+                    results.submit(() -> scanFolder(folder,
+                            !full && registeredFolders.contains(folder) ? signatures.get(folder.toString()) : null,
+                            provider));
                 try {
-                    String signature = fingerprint(folder);
-                    if (!full && registeredFolders.contains(folder)
-                            && signature.equals(signatures.get(folder.toString()))) {
-                        unchanged++;
-                    } else {
-                        db.write(c -> {
-                            Database.update(c, "DELETE FROM scan_checkpoint WHERE folder=?", folder.toString());
-                            return null;
-                        });
-                        EditionImporter.scan(db, folder, null, null, false, provider, false,
-                                path -> activity(path.toString()));
-                        if (signature.equals(fingerprint(folder))) {
-                            db.write(c -> {
-                                Database.update(c, "INSERT INTO scan_checkpoint VALUES(?,?)"
-                                        + " ON CONFLICT(folder) DO UPDATE SET fingerprint=excluded.fingerprint",
-                                        folder.toString(), signature);
-                                return null;
-                            });
+                    for (int i = 0; i < folders.size(); i++) {
+                        switch (results.take().get()) {
+                            case UNCHANGED -> unchanged++;
+                            case FAILED -> failed++;
+                            case IMPORTED -> {}
                         }
+                        completed++;
+                        saveReport();
                     }
                 } catch (InterruptedException e) {
+                    pool.shutdownNow();
                     throw e;
-                } catch (Exception e) {
-                    failed++;
-                    issue(folder.toString(), e);
+                } catch (java.util.concurrent.ExecutionException e) {
+                    pool.shutdownNow();
+                    throw e;
                 }
-                completed++;
-                saveReport();
             }
             phase = "Generating waveforms";
             saveReport();
@@ -348,6 +347,46 @@ final class LibraryScan {
         } finally {
             finish();
         }
+    }
+
+    private enum ScanResult { IMPORTED, UNCHANGED, FAILED }
+
+    private ScanResult scanFolder(Path folder, String previous, Recognition provider) throws InterruptedException {
+        try {
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            progress(folder, folder);
+            String signature = fingerprint(folder);
+            if (signature.equals(previous)) return ScanResult.UNCHANGED;
+            db.write(c -> {
+                Database.update(c, "DELETE FROM scan_checkpoint WHERE folder=?", folder.toString());
+                return null;
+            });
+            EditionImporter.scan(db, folder, null, null, false, provider, false, path -> progress(folder, path));
+            if (signature.equals(fingerprint(folder))) {
+                db.write(c -> {
+                    Database.update(c, "INSERT INTO scan_checkpoint VALUES(?,?)"
+                            + " ON CONFLICT(folder) DO UPDATE SET fingerprint=excluded.fingerprint",
+                            folder.toString(), signature);
+                    return null;
+                });
+            } else {
+                issue(folder.toString(), new IOException("Files changed during scan; retry this folder"));
+                return ScanResult.FAILED;
+            }
+            return ScanResult.IMPORTED;
+        } catch (InterruptedException e) {
+            throw e;
+        } catch (Exception e) {
+            issue(folder.toString(), e);
+            return ScanResult.FAILED;
+        } finally {
+            activeFiles.remove(folder);
+        }
+    }
+
+    private void progress(Path folder, Path file) {
+        activeFiles.put(folder, file.toString());
+        activity(String.join("\n", activeFiles.values()));
     }
 
     private static String fingerprint(Path folder) throws Exception {

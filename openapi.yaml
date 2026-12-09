@@ -3500,6 +3500,83 @@ paths:
       summary: Administrator scan policy.
       responses:
         '200': {$ref: '#/components/responses/SparrowScanSettings'}
+  /rest/getSparrowProviderSettings:
+    get:
+      tags: [System]
+      operationId: getSparrowProviderSettings
+      summary: Administrator provider configuration; keys are never returned.
+      responses:
+        '200': {$ref: '#/components/responses/SparrowProviderSettings'}
+  /rest/getSparrowPodcastStorage:
+    get:
+      tags: [System]
+      operationId: getSparrowPodcastStorage
+      summary: Administrator podcast storage directory.
+      responses:
+        '200': {$ref: '#/components/responses/SparrowPodcastStorage'}
+  /rest/getSparrowOidcSettings:
+    get:
+      tags: [System]
+      operationId: getSparrowOidcSettings
+      summary: OpenID Connect configuration without the client secret.
+      responses:
+        '200': {$ref: '#/components/responses/SparrowOidcSettings'}
+  /rest/setSparrowOidcSettings:
+    post:
+      tags: [System]
+      operationId: setSparrowOidcSettings
+      summary: Validate provider discovery and apply OIDC settings as a local administrator.
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                enabled: {type: boolean}
+                issuer: {type: string}
+                clientId: {type: string}
+                clientSecret: {type: string, writeOnly: true}
+                redirectUri: {type: string}
+                allowedGroup: {type: string}
+                adminGroup: {type: string}
+                credentialLifetimeDays: {type: integer, minimum: 1, maximum: 365}
+      responses:
+        '200': {$ref: '#/components/responses/SparrowOidcSettings'}
+  /rest/setSparrowPodcastStorage:
+    post:
+      tags: [System]
+      operationId: setSparrowPodcastStorage
+      summary: Copy and verify downloaded episodes before changing the podcast directory.
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [directory]
+              properties:
+                directory: {type: string}
+      responses:
+        '200': {$ref: '#/components/responses/SparrowPodcastStorage'}
+  /rest/setSparrowProviderSettings:
+    post:
+      tags: [System]
+      operationId: setSparrowProviderSettings
+      summary: Update provider configuration; omit secret keys to retain them.
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                musicBrainzUrl: {type: string}
+                acoustIdUrl: {type: string}
+                userAgent: {type: string}
+                publicUrl: {type: string}
+                acoustIdKey: {type: string, writeOnly: true}
+                fanartKey: {type: string, writeOnly: true}
+                jukeboxEnabled: {type: boolean}
+      responses:
+        '200': {$ref: '#/components/responses/SparrowProviderSettings'}
   /rest/setSparrowScanSettings:
     post:
       tags: [System]
@@ -3514,6 +3591,7 @@ paths:
               properties:
                 scanOnStart: {type: boolean}
                 onlineMetadata: {type: boolean}
+                workers: {type: integer, minimum: 1, maximum: 4}
       responses:
         '200': {$ref: '#/components/responses/SparrowScanSettings'}
   /rest/getSparrowListeningChart:
@@ -7751,6 +7829,83 @@ components:
                         properties:
                           scanOnStart: {type: boolean}
                           onlineMetadata: {type: boolean}
+                          workers: {type: integer, minimum: 1, maximum: 4}
+    SparrowProviderSettings:
+      description: Administrator provider configuration; secret keys are write-only.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [subsonic-response]
+            properties:
+              subsonic-response:
+                oneOf:
+                - {$ref: '#/components/schemas/Failure'}
+                - allOf:
+                  - {$ref: '#/components/schemas/Success'}
+                  - type: object
+                    required: [providerSettings]
+                    properties:
+                      providerSettings:
+                        type: object
+                        required: [musicBrainzUrl, acoustIdUrl, userAgent, publicUrl, acoustIdKeyConfigured, fanartKeyConfigured]
+                        properties:
+                          musicBrainzUrl: {type: string}
+                          acoustIdUrl: {type: string}
+                          userAgent: {type: string}
+                          publicUrl: {type: string}
+                          acoustIdKeyConfigured: {type: boolean}
+                          fanartKeyConfigured: {type: boolean}
+                          jukeboxEnabled: {type: boolean}
+    SparrowPodcastStorage:
+      description: Administrator podcast storage configuration.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [subsonic-response]
+            properties:
+              subsonic-response:
+                oneOf:
+                - {$ref: '#/components/schemas/Failure'}
+                - allOf:
+                  - {$ref: '#/components/schemas/Success'}
+                  - type: object
+                    required: [podcastStorage]
+                    properties:
+                      podcastStorage:
+                        type: object
+                        required: [directory]
+                        properties:
+                          directory: {type: string}
+    SparrowOidcSettings:
+      description: OIDC configuration; the client secret is write-only.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [subsonic-response]
+            properties:
+              subsonic-response:
+                oneOf:
+                - {$ref: '#/components/schemas/Failure'}
+                - allOf:
+                  - {$ref: '#/components/schemas/Success'}
+                  - type: object
+                    required: [oidcSettings]
+                    properties:
+                      oidcSettings:
+                        type: object
+                        required: [enabled, issuer, clientId, clientSecretConfigured, redirectUri, allowedGroup, adminGroup, credentialLifetimeDays]
+                        properties:
+                          enabled: {type: boolean}
+                          issuer: {type: string}
+                          clientId: {type: string}
+                          clientSecretConfigured: {type: boolean}
+                          redirectUri: {type: string}
+                          allowedGroup: {type: string}
+                          adminGroup: {type: string}
+                          credentialLifetimeDays: {type: integer}
     StartScan:
       description: Subsonic response; check status even when HTTP status is 200.
       content:

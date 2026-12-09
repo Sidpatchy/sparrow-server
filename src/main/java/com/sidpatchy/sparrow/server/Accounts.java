@@ -24,7 +24,7 @@ import javax.crypto.spec.SecretKeySpec;
 final class Accounts {
     private final Database database;
     private final SecretKeySpec key;
-    private final OidcService oidc;
+    private volatile OidcService oidc;
     private final String setupCode;
     private final SecureRandom random = new SecureRandom();
     private static final Map<String, String> ROLES =
@@ -109,7 +109,7 @@ final class Accounts {
                         encrypt(user.getKey(), user.getValue()),
                         "",
                         fresh && user.getKey().equals(admin) ? 1 : 0,
-                        fresh && user.getKey().equals(admin) && Jukebox.enabled() ? 1 : 0,
+                        fresh && user.getKey().equals(admin) && Jukebox.enabled(c) ? 1 : 0,
                         fresh && user.getKey().equals(admin) ? 1 : 0);
             }
             return null;
@@ -166,13 +166,17 @@ final class Accounts {
                     user,
                     encrypt(user, password),
                     "",
-                    Jukebox.enabled() ? 1 : 0);
+                    Jukebox.enabled(c) ? 1 : 0);
             return null;
         });
     }
 
     OidcService oidc() {
         return oidc;
+    }
+
+    void replaceOidc(OidcConfig config) {
+        oidc = config == null ? null : new OidcService(database, this, config);
     }
 
     String encrypt(String user, String password) {
@@ -195,6 +199,10 @@ final class Accounts {
     }
 
     private String decrypt(String user, String secret) {
+        return decrypt(key, user, secret);
+    }
+
+    static String decrypt(SecretKeySpec key, String user, String secret) {
         try {
             var data = Base64.getDecoder().decode(secret);
             var cipher = Cipher.getInstance("AES/GCM/NoPadding");
@@ -203,6 +211,16 @@ final class Accounts {
             return new String(cipher.doFinal(data, 12, data.length - 12), StandardCharsets.UTF_8);
         } catch (java.security.GeneralSecurityException e) {
             throw new IllegalStateException("Invalid account encryption key", e);
+        }
+    }
+
+    static String decryptStored(Database db, String name, String encoded) throws SQLException {
+        try {
+            String configured = System.getenv("SPARROW_AUTH_KEY");
+            byte[] bytes = configured == null ? Files.readAllBytes(db.keyPath()) : Base64.getDecoder().decode(configured);
+            return decrypt(new SecretKeySpec(bytes, "AES"), name, encoded);
+        } catch (java.io.IOException e) {
+            throw new SQLException("Cannot read settings encryption key", e);
         }
     }
 
@@ -225,6 +243,7 @@ final class Accounts {
     }
 
     private Verified verify(Context ctx) throws Exception {
+        OidcService oidc = this.oidc;
         String bearer = OidcService.accessToken(ctx);
         if (bearer != null) {
             if (oidc == null) throw new ApiError(40, "OIDC authentication is not configured");
@@ -268,6 +287,7 @@ final class Accounts {
     }
 
     private String keyUser(Connection c, String hash) throws SQLException {
+        OidcService oidc = this.oidc;
         var result =
                 rows(
                         c,
@@ -294,6 +314,7 @@ final class Accounts {
 
     private List<Map<String, Object>> passwordCandidates(Connection c, String user)
             throws SQLException {
+        OidcService oidc = this.oidc;
         var candidates =
                 rows(
                         c,
@@ -459,7 +480,7 @@ final class Accounts {
         });
     }
 
-    private static Map<String, Object> publicUser(Map<String, Object> row) {
+    private static Map<String, Object> publicUser(Map<String, Object> row, boolean jukeboxEnabled) {
         var result = new LinkedHashMap<String, Object>();
         result.put("username", row.get("username"));
         result.put("email", row.get("email"));
@@ -467,7 +488,7 @@ final class Accounts {
         result.put("maxBitRate", row.get("max_bitrate"));
         ROLES.forEach(
                 (name, column) -> result.put(name, ((Number) row.get(column)).intValue() == 1));
-        if (!Jukebox.enabled()) result.put("jukeboxRole", false);
+        if (!jukeboxEnabled) result.put("jukeboxRole", false);
         for (String role : UNSUPPORTED) result.put(role, false);
         result.put("playlistRole", true);
         result.put("coverArtRole", true);
@@ -476,22 +497,24 @@ final class Accounts {
     }
 
     Map<String, ?> handle(String method, String user, Context ctx) throws SQLException {
+        OidcService oidc = this.oidc;
         if (method.equals("getUser"))
             return database.read(c -> {
                 String target = required(ctx, "username");
                 if (!target.equals(user)) requireRole(c, user, "admin");
-                return Map.of("user", publicUser(account(c, target)));
+                return Map.of("user", publicUser(account(c, target), Jukebox.enabled(c)));
             });
         if (method.equals("getUsers"))
             return database.read(c -> {
                 requireRole(c, user, "admin");
+                boolean jukeboxEnabled = Jukebox.enabled(c);
                 return Map.of(
                         "users",
                         Map.of(
                                 "user",
                                 rows(c, "SELECT * FROM account WHERE active=1 ORDER BY username")
                                         .stream()
-                                        .map(Accounts::publicUser)
+                                        .map(row -> publicUser(row, jukeboxEnabled))
                                         .toList()));
             });
         return database.write(c -> {

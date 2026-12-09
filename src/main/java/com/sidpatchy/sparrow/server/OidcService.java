@@ -65,6 +65,10 @@ final class OidcService {
         return config.issuer();
     }
 
+    OidcConfig config() {
+        return config;
+    }
+
     boolean adminManaged() {
         return !config.adminGroup().isBlank();
     }

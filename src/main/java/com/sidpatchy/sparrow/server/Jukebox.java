@@ -23,12 +23,12 @@ final class Jukebox implements AutoCloseable {
         this.db = db;
     }
 
-    static boolean enabled() {
-        return Boolean.parseBoolean(System.getenv("SPARROW_JUKEBOX"));
+    static boolean enabled(java.sql.Connection c) throws java.sql.SQLException {
+        return Boolean.parseBoolean(ProviderSettings.value(c, "jukeboxEnabled"));
     }
 
     synchronized Map<String, ?> control(Context ctx, String user) throws Exception {
-        if (!enabled()) throw new ApiError(50, "Jukebox is disabled");
+        if (!db.read(Jukebox::enabled)) throw new ApiError(50, "Jukebox is disabled");
         db.read(c -> {
             Accounts.requireRole(c, user, "jukebox_role");
             return null;
@@ -177,7 +177,7 @@ final class Jukebox implements AutoCloseable {
         if (process != completed) return;
         process = null;
         try {
-            if (completed.exitValue() != 0) return;
+            if (completed.exitValue() != 0 || !db.read(Jukebox::enabled)) return;
             if (System.currentTimeMillis() - time >= Math.min(length * 500L, 240_000L))
                 db.write(c -> {
                     Catalog.scrobble(c, user, id, time);

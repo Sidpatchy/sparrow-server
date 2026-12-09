@@ -63,7 +63,7 @@ final class EditionImporter {
             boolean identify)
             throws Exception {
         return scan(
-                database, directory, label, relocatedEdition, identify, Recognition.configured());
+                database, directory, label, relocatedEdition, identify, Recognition.configured(database));
     }
 
     static String scan(

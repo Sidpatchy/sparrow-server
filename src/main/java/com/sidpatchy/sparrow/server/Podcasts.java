@@ -30,21 +30,72 @@ final class Podcasts {
                     .build();
     private static final long MAX_AUDIO = 512L * 1024 * 1024;
     private final Database db;
-    private final Path directory;
+    private volatile Path directory;
 
-    Podcasts(Database db) {
+    Podcasts(Database db) throws SQLException {
         this.db = db;
-        directory =
-                Path.of(
-                                System.getenv()
-                                        .getOrDefault(
-                                                "SPARROW_PODCAST_DIR",
-                                                db.keyPath()
-                                                        .getParent()
-                                                        .resolve("podcasts")
-                                                        .toString()))
-                        .toAbsolutePath()
-                        .normalize();
+        String configured = db.read(c -> {
+            var rows = rows(c, "SELECT value FROM server_setting WHERE name='podcast.directory'");
+            return rows.isEmpty() ? System.getenv().getOrDefault("SPARROW_PODCAST_DIR",
+                    db.keyPath().getParent().resolve("podcasts").toString()) : (String) rows.getFirst().get("value");
+        });
+        directory = Path.of(configured).toAbsolutePath().normalize();
+    }
+
+    Map<String, ?> storage() {
+        return Map.of("podcastStorage", Map.of("directory", directory.toString()));
+    }
+
+    synchronized Map<String, ?> setStorage(String requested) throws Exception {
+        Path target;
+        try {
+            target = Path.of(requested);
+            if (!target.isAbsolute()) throw new IllegalArgumentException();
+            Files.createDirectories(target);
+            target = target.toRealPath();
+            if (!Files.isWritable(target)) throw new IOException("Directory is not writable");
+        } catch (IllegalArgumentException | IOException e) {
+            throw new ApiError(10, "Choose a writable absolute podcast directory");
+        }
+        if (target.equals(directory)) return storage();
+        var episodes = db.read(c -> rows(c, "SELECT id,bytes,sha256 FROM podcast_episode WHERE status='completed' AND deleted=0"));
+        for (var episode : episodes) {
+            String id = (String) episode.get("id");
+            Path source = file(id), destination = target.resolve(id + ".audio");
+            long bytes = ((Number) episode.get("bytes")).longValue();
+            String expected = (String) episode.get("sha256");
+            if (!Files.isRegularFile(source) || Files.size(source) != bytes)
+                throw new ApiError(0, "Missing podcast audio for " + id + "; storage unchanged");
+            if (!Files.exists(destination)) {
+                Path temporary = Files.createTempFile(target, "episode-move-", ".part");
+                try {
+                    Files.copy(source, temporary, StandardCopyOption.REPLACE_EXISTING);
+                    if (!fileHash(temporary).equals(expected))
+                        throw new ApiError(0, "Podcast copy failed verification for " + id);
+                    Files.move(temporary, destination);
+                } finally {
+                    Files.deleteIfExists(temporary);
+                }
+            }
+            if (Files.size(destination) != bytes || !fileHash(destination).equals(expected))
+                throw new ApiError(0, "Conflicting podcast file at " + destination + "; storage unchanged");
+        }
+        String value = target.toString();
+        db.write(c -> {
+            update(c, "INSERT INTO server_setting(name,value) VALUES('podcast.directory',?)"
+                    + " ON CONFLICT(name) DO UPDATE SET value=excluded.value", value);
+            return null;
+        });
+        directory = target;
+        return storage();
+    }
+
+    private static String fileHash(Path path) throws Exception {
+        var digest = MessageDigest.getInstance("SHA-256");
+        try (var in = new DigestInputStream(Files.newInputStream(path), digest)) {
+            in.transferTo(OutputStream.nullOutputStream());
+        }
+        return HexFormat.of().formatHex(digest.digest());
     }
 
     private static URI uri(String value) {

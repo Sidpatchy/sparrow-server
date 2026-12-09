@@ -28,7 +28,7 @@ final class Server {
     private final PlexAdmin plexAdmin;
 
     Server(Database db, Map<String, String> users) throws Exception {
-        this(db, users, OidcConfig.configured(System.getenv()));
+        this(db, users, OidcSettings.configured(db));
     }
 
     Server(Database db, Map<String, String> users, OidcConfig oidc) throws Exception {
@@ -206,6 +206,9 @@ final class Server {
                                 "sparrowManagement",
                                 "sparrowScanReport",
                                 "sparrowScanSettings",
+                                "sparrowProviderSettings",
+                                "sparrowPodcastStorage",
+                                "sparrowOidcSettings",
                                 "sparrowWebSession"))
                     extensions.add(Map.of("name", name, "versions", List.of(1)));
                 extensions.add(Map.of("name", "songLyrics", "versions", List.of(1, 2)));
@@ -347,9 +350,31 @@ final class Server {
                                 String online = required(ctx, "onlineMetadata");
                                 if (!Set.of("true", "false").contains(startup) || !Set.of("true", "false").contains(online))
                                     throw new ApiError(10, "Expected true or false");
-                                yield ScanSettings.set(db, Boolean.parseBoolean(startup), Boolean.parseBoolean(online)).response();
+                                int workers = integer(ctx, "workers", ScanSettings.get(db).workers(), 1, 4);
+                                yield ScanSettings.set(db, Boolean.parseBoolean(startup), Boolean.parseBoolean(online), workers).response();
                             }
                             yield ScanSettings.get(db).response();
+                        }
+                        case "getSparrowProviderSettings", "setSparrowProviderSettings" -> {
+                            accounts.requireRole(user, "admin");
+                            if (method.startsWith("set")) {
+                                var updated = ProviderSettings.set(db, accounts, ctx);
+                                if (!db.read(Jukebox::enabled)) jukebox.close();
+                                yield updated;
+                            }
+                            yield ProviderSettings.get(db);
+                        }
+                        case "getSparrowPodcastStorage", "setSparrowPodcastStorage" -> {
+                            accounts.requireRole(user, "admin");
+                            if (method.startsWith("set")) {
+                                MetadataEditor.requirePost(ctx);
+                                yield podcasts.setStorage(required(ctx, "directory"));
+                            }
+                            yield podcasts.storage();
+                        }
+                        case "getSparrowOidcSettings", "setSparrowOidcSettings" -> {
+                            accounts.requireRole(user, "admin");
+                            yield method.startsWith("set") ? OidcSettings.set(db, accounts, user, ctx) : OidcSettings.get(accounts);
                         }
                         case "getSparrowLibraryOverview" ->
                                 db.read(c -> LibraryExperience.overview(c, user));

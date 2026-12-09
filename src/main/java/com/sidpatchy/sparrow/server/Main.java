@@ -36,7 +36,7 @@ public final class Main {
             case "oidc-link" -> {
                 if (args.length != 3)
                     throw new IllegalArgumentException("oidc-link SUBJECT USERNAME");
-                var oidc = OidcConfig.configured(env);
+                var oidc = OidcSettings.configured(db);
                 if (oidc == null)
                     throw new IllegalArgumentException(
                             "Configure the Authentik OIDC provider first");

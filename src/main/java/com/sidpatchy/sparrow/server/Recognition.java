@@ -18,18 +18,25 @@ import java.util.*;
 final class Recognition {
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(8)).build();
     private final String mb, acoustid, key;
+    private final String userAgent;
     private static long lastRequest;
 
     Recognition(String mb, String acoustid, String key) {
+        this(mb, acoustid, key, System.getenv().getOrDefault("SPARROW_USER_AGENT", "SparrowServer/0.2 (https://github.com/Sidpatchy/sparrow-server)"));
+    }
+
+    private Recognition(String mb, String acoustid, String key, String userAgent) {
         this.mb = mb;
         this.acoustid = acoustid;
         this.key = key;
+        this.userAgent = userAgent;
     }
 
-    static Recognition configured() {
-        return new Recognition(System.getenv().getOrDefault("SPARROW_MUSICBRAINZ_URL", "https://musicbrainz.org/ws/2"),
-                System.getenv().getOrDefault("SPARROW_ACOUSTID_URL", "https://api.acoustid.org/v2/lookup"),
-                System.getenv("SPARROW_ACOUSTID_KEY"));
+    static Recognition configured(Database db) throws java.sql.SQLException {
+        return new Recognition(ProviderSettings.value(db, "musicBrainzUrl"),
+                ProviderSettings.value(db, "acoustIdUrl"),
+                ProviderSettings.secret(db, "acoustIdKey"),
+                ProviderSettings.value(db, "userAgent"));
     }
 
     static String enc(String value) { return URLEncoder.encode(value, StandardCharsets.UTF_8); }
@@ -52,7 +59,7 @@ final class Recognition {
     private JsonNode request(String url, String body) throws IOException, InterruptedException {
         throttle();
         var builder = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(20))
-                .header("User-Agent", System.getenv().getOrDefault("SPARROW_USER_AGENT","SparrowServer/0.2 (https://github.com/Sidpatchy/sparrow-server)"))
+                .header("User-Agent", userAgent)
                 .header("Accept", "application/json");
         if (body != null) builder.header("Content-Type", "application/x-www-form-urlencoded")
                 .POST(HttpRequest.BodyPublishers.ofString(body));

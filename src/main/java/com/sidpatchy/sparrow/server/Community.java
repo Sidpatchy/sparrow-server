@@ -88,9 +88,9 @@ final class Community {
                                 Math.max(now - 86_400_000L, position(ctx, "since", 0L)))));
     }
 
-    private static String base(Context ctx) {
-        String configured = System.getenv("SPARROW_PUBLIC_URL");
-        if (configured != null) return url(configured).replaceAll("/+$", "");
+    private static String base(Connection c, Context ctx) throws SQLException {
+        String configured = ProviderSettings.value(c, "publicUrl");
+        if (!configured.isBlank()) return url(configured).replaceAll("/+$", "");
         URI uri = URI.create(ctx.url());
         return uri.getScheme() + "://" + uri.getRawAuthority();
     }
@@ -109,7 +109,7 @@ final class Community {
             throws SQLException {
         var result = new LinkedHashMap<String, Object>();
         result.put("id", row.get("id"));
-        result.put("url", base(ctx) + "/share/" + row.get("id"));
+        result.put("url", base(c, ctx) + "/share/" + row.get("id"));
         result.put("description", row.get("description"));
         result.put("username", row.get("listener"));
         result.put("created", row.get("created"));
@@ -209,8 +209,9 @@ final class Community {
             ctx.header("Cache-Control", "private, no-store");
             if (!track) {
                 var text = new StringBuilder("#EXTM3U\n");
+                String base = db.read(c -> base(c, ctx));
                 for (String item : ids)
-                    text.append(base(ctx))
+                    text.append(base)
                             .append("/share/")
                             .append(id)
                             .append("/")

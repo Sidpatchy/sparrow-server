@@ -22,10 +22,13 @@ final class OnlineMetadata {
     private static final String ACTIVE =
             " EXISTS(SELECT 1 FROM track t WHERE t.edition_id=e.id AND t.available=1)";
     private final Database db;
-    private final Recognition mb = Recognition.configured();
+    private final Recognition mb;
+    private final String userAgent;
 
-    OnlineMetadata(Database db) {
+    OnlineMetadata(Database db) throws java.sql.SQLException {
         this.db = db;
+        this.mb = Recognition.configured(db);
+        this.userAgent = ProviderSettings.value(db, "userAgent");
     }
 
     void refresh(String scope, String id) throws Exception {
@@ -436,7 +439,7 @@ final class OnlineMetadata {
                 log("Commons", name, e);
             }
         }
-        String key = System.getenv("SPARROW_FANART_KEY");
+        String key = ProviderSettings.secret(db, "fanartKey");
         if (key != null && !key.isBlank()) {
             try {
                 var data =
@@ -584,12 +587,12 @@ final class OnlineMetadata {
                 : null;
     }
 
-    private static JsonNode json(String url) throws IOException, InterruptedException {
+    private JsonNode json(String url) throws IOException, InterruptedException {
         byte[] data = fetch(url, 4 * 1024 * 1024);
         return data == null ? Responses.JSON.createObjectNode() : Responses.JSON.readTree(data);
     }
 
-    private static CoverArt image(String url) throws IOException, InterruptedException {
+    private CoverArt image(String url) throws IOException, InterruptedException {
         if (url.isBlank()) return null;
         URI uri = URI.create(url.replaceFirst("^http:", "https:"));
         String host = uri.getHost();
@@ -606,18 +609,14 @@ final class OnlineMetadata {
         return CoverArt.identify(fetch(uri.toString(), 16 * 1024 * 1024));
     }
 
-    private static byte[] fetch(String url, int limit) throws IOException, InterruptedException {
+    private byte[] fetch(String url, int limit) throws IOException, InterruptedException {
         var response =
                 HTTP.send(
                         HttpRequest.newBuilder(URI.create(url))
                                 .timeout(Duration.ofSeconds(15))
                                 .header(
                                         "User-Agent",
-                                        System.getenv()
-                                                .getOrDefault(
-                                                        "SPARROW_USER_AGENT",
-                                                        "SparrowServer/0.2"
-                                                            + " (https://github.com/Sidpatchy/sparrow-server)"))
+                                        userAgent)
                                 .build(),
                         HttpResponse.BodyHandlers.ofInputStream());
         try (var body = response.body()) {

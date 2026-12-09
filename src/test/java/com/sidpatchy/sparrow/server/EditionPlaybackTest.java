@@ -724,6 +724,17 @@ class EditionPlaybackTest {
                             HttpRequest.newBuilder(uri("alice", "stream", "id=" + episode)).build(),
                             HttpResponse.BodyHandlers.ofByteArray());
             assertArrayEquals(source, stream.body());
+            Path previous = Path.of(api("alice", "getSparrowPodcastStorage", "").at("/podcastStorage/directory").asText());
+            Path replacement = root.resolve("new-podcast-storage");
+            String encoded = java.net.URLEncoder.encode(replacement.toString(), StandardCharsets.UTF_8);
+            assertEquals(50, settingsPost("bob", "setSparrowPodcastStorage", "directory=" + encoded).at("/error/code").asInt());
+            assertEquals(replacement.toString(), settingsPost("alice", "setSparrowPodcastStorage", "directory=" + encoded)
+                    .at("/podcastStorage/directory").asText());
+            assertArrayEquals(source, Files.readAllBytes(replacement.resolve(episode + ".audio")));
+            assertArrayEquals(source, Files.readAllBytes(previous.resolve(episode + ".audio")));
+            assertArrayEquals(source, client.send(HttpRequest.newBuilder(uri("alice", "stream", "id=" + episode)).build(),
+                    HttpResponse.BodyHandlers.ofByteArray()).body());
+            Files.deleteIfExists(previous.resolve(episode + ".audio"));
             api("alice", "scrobble", "id=" + episode + "&time=1704067200000");
             api("alice", "scrobble", "id=" + episode + "&time=1704067200000");
             api("alice", "deletePodcastEpisode", "id=" + episode);
@@ -821,6 +832,22 @@ class EditionPlaybackTest {
         assertEquals("Bi-2", data.at("/song/0/sparrowRomanizedArtist").asText());
         assertEquals(artist, api("alice", "search3", "query=Bi-2").at("/searchResult3/artist/0/id").asText());
         assertEquals("Би-2", api("alice", "getArtist", "id=" + artist).at("/artist/name").asText());
+    }
+
+    @Test
+    void providerSettingsPersistWithoutReturningSecrets() throws Exception {
+        String secret = "fixture-only-key";
+        assertEquals(50, settingsPost("bob", "setSparrowProviderSettings", "acoustIdKey=" + secret).at("/error/code").asInt());
+        var updated = settingsPost("alice", "setSparrowProviderSettings",
+                "acoustIdKey=" + secret + "&musicBrainzUrl=https%3A%2F%2Fmetadata.example.test%2Fws%2F2");
+        assertTrue(updated.at("/providerSettings/acoustIdKeyConfigured").asBoolean());
+        assertFalse(updated.toString().contains(secret));
+        assertEquals(secret, ProviderSettings.secret(db, "acoustIdKey"));
+        assertFalse(ProviderSettings.value(db, "acoustIdKey").contains(secret));
+        assertEquals("https://metadata.example.test/ws/2", ProviderSettings.value(db, "musicBrainzUrl"));
+        assertFalse(api("alice", "getSparrowProviderSettings", "").toString().contains(secret));
+        assertFalse(settingsPost("alice", "setSparrowProviderSettings", "acoustIdKey=").at("/providerSettings/acoustIdKeyConfigured").asBoolean());
+        assertEquals("", ProviderSettings.secret(db, "acoustIdKey"));
     }
 
     @Test

@@ -61,6 +61,10 @@ final class OidcProvider {
         this.config = config;
     }
 
+    void validate() throws Exception {
+        metadata();
+    }
+
     private synchronized Metadata metadata() throws Exception {
         if (cached != null && cached.expires() > System.currentTimeMillis()) return cached;
         String url = config.issuer().replaceFirst("/$", "") + "/.well-known/openid-configuration";

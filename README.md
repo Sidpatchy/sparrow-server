@@ -272,11 +272,28 @@ For an unattended deployment, set `SPARROW_MUSIC_ROOTS` to the mounted music
 directory and `SPARROW_SCAN_ON_START=true` to begin scanning asynchronously
 when the server starts, even before the first administrator is created.
 Administrators can override these defaults in Settings → Server, including
-whether automatic scans fetch online metadata. The scan report tracks discovery,
+whether automatic scans fetch online metadata and how many album scans run in
+parallel (1–4). The scan report tracks discovery,
 indexing, waveform generation and online refresh, with persistent per-item
 errors. Incremental scans skip successfully indexed directories with unchanged
 file signatures; use **Full verification scan** to recheck file contents.
 An inaccessible directory is reported without retiring its existing tracks.
+Under Provider settings, administrators can update MusicBrainz and AcoustID
+endpoints, the metadata user agent, public sharing URL, AcoustID and Fanart.tv
+keys, and server-side jukebox availability. Environment values are defaults;
+saved values override them. Provider keys are encrypted using the account
+encryption key and are never returned by the settings API.
+The Services section also supports relocating stored podcast audio by copying
+and verifying downloaded episodes before switching the directory, and
+configuring OpenID Connect. Authentication configuration changes require a
+local administrator; the discovery document is checked before a new provider
+is applied, and the client secret is write-only and encrypted at rest.
+
+Startup deployment wiring (`SPARROW_HOST`, `SPARROW_PORT`, `SPARROW_DB`,
+`SPARROW_POSTGRES_URL`, `PGUSER`, `PGPASSWORD`, `SPARROW_AUTH_KEY`, and
+`SPARROW_PLAYER_DIR`) still comes from the process environment or container
+configuration. It needs a separate validated migration/restart or key rotation
+workflow before it can be changed from the running player.
 
 ## API
 

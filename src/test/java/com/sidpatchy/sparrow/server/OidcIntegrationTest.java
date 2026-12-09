@@ -37,6 +37,50 @@ class OidcIntegrationTest {
             HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build();
 
     @Test
+    void localAdministratorCanConfigureAndDisableProviderWithoutExposingSecret() throws Exception {
+        Database db = new Database(root.resolve("oidc-settings.sqlite"));
+        try (var provider = new Fixture()) {
+            var config = provider.config();
+            var server = new Server(db, Map.of("alice", "local-password", "bob", "other-password"), null)
+                    .start("127.0.0.1", 0);
+            String base = "http://127.0.0.1:" + server.port();
+            try {
+                var values = new LinkedHashMap<String, String>();
+                values.put("u", "alice");
+                values.put("p", "local-password");
+                values.put("f", "json");
+                values.put("enabled", "true");
+                values.put("issuer", config.issuer());
+                values.put("clientId", config.clientId());
+                values.put("clientSecret", config.clientSecret());
+                values.put("redirectUri", config.redirectUri().toString());
+                values.put("credentialLifetimeDays", "60");
+                String body = values.entrySet().stream().map(e -> e.getKey() + "="
+                        + java.net.URLEncoder.encode(e.getValue(), StandardCharsets.UTF_8)).collect(java.util.stream.Collectors.joining("&"));
+                var response = client.send(HttpRequest.newBuilder(URI.create(base + "/rest/setSparrowOidcSettings.view"))
+                        .header("Content-Type", "application/x-www-form-urlencoded")
+                        .POST(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
+                var result = Responses.JSON.readTree(response.body()).get("subsonic-response");
+                assertEquals("ok", result.get("status").asText(), response.body());
+                assertTrue(result.at("/oidcSettings/enabled").asBoolean());
+                assertFalse(result.at("/oidcSettings").has("clientSecret"));
+                assertEquals(config.issuer(), OidcSettings.configured(db).issuer());
+                assertEquals(60, OidcSettings.configured(db).credentialLifetime().toDays());
+                assertTrue(Responses.JSON.readTree(request(base + "/auth/oidc/status", null, null).body()).get("enabled").asBoolean());
+                var disabled = client.send(HttpRequest.newBuilder(URI.create(base + "/rest/setSparrowOidcSettings.view"))
+                        .header("Content-Type", "application/x-www-form-urlencoded")
+                        .POST(HttpRequest.BodyPublishers.ofString("u=alice&p=local-password&f=json&enabled=false"))
+                        .build(), HttpResponse.BodyHandlers.ofString());
+                assertEquals("ok", Responses.JSON.readTree(disabled.body()).at("/subsonic-response/status").asText());
+                assertNull(OidcSettings.configured(db));
+                assertEquals("ok", rest(base, "ping", "u=alice&p=local-password", null).get("status").asText());
+            } finally {
+                server.stop();
+            }
+        }
+    }
+
+    @Test
     void ssoLinksHistoryIssuesLegacyCredentialsAndSynchronizesRoles() throws Exception {
         String pg = System.getenv("SPARROW_TEST_POSTGRES_URL");
         String schema = "oidc_test_" + UUID.randomUUID().toString().replace("-", "");
