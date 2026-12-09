@@ -197,6 +197,7 @@ final class Server {
                                 "playbackReport",
                                 "topSongsByArtistId",
                                 "sparrowEditions",
+                                "sparrowAlbumGroupSummaries",
                                 "sparrowPlexArchive",
                                 "sparrowPlexImport",
                                 "sparrowPlexUpload",
@@ -681,15 +682,11 @@ final class Server {
                                                 "albumGroups",
                                                 Map.of(
                                                         "group",
-                                                        rows(
+                                                        Catalog.albumGroups(
                                                                 c,
-                                                                "SELECT id,title AS name FROM"
-                                                                    + " catalog_group WHERE"
-                                                                    + " artist_id=(SELECT"
-                                                                    + " primary_id FROM"
-                                                                    + " artist_identity WHERE id=?)"
-                                                                    + " ORDER BY title,id",
-                                                                required(ctx, "artistId")))));
+                                                                required(ctx, "artistId"),
+                                                                user,
+                                                                flag(ctx, "includeAlbums", false)))));
                         case "getSparrowAlbumGroup" ->
                                 db.read(c ->
                                         Map.of(

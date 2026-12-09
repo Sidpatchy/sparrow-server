@@ -7,6 +7,14 @@ import java.sql.SQLException;
 import java.util.*;
 
 final class Catalog {
+    // Resolve the same portrait as display_artist_art without sorting/materializing image blobs.
+    private static final String ARTIST_COVER =
+            """
+            (SELECT 'artist:' || i.id || ':' || art.revision
+             FROM artist_identity i JOIN catalog_artist_art art ON art.artist_id=i.id
+             WHERE i.primary_id=a.id
+             ORDER BY CASE WHEN i.id=i.primary_id THEN 0 ELSE 1 END,i.id LIMIT 1)
+            """;
     private static final String EDITIONS =
             """
             SELECT * FROM (SELECT e.id,g.title AS name,a.name AS artist,a.id AS "artistId",e.label AS version,e.created,
@@ -14,13 +22,13 @@ final class Catalog {
                    g.original_year AS "originalReleaseDate",e.edition_year AS "releaseDate",e.release_mbid AS "musicBrainzId",
                     e.group_id,art.cover_id AS "coverArt",coalesce(t.n,0) AS "songCount",coalesce(t.duration,0) AS duration,
                    g.release_types,
-                   (SELECT 'artist:' || source_artist_id || ':' || revision FROM display_artist_art WHERE artist_id=a.id) AS "sparrowArtistCoverArt",
+                    %s AS "sparrowArtistCoverArt",
                    (SELECT min(genre) FROM catalog_track x WHERE x.edition_id=e.id AND x.available=1) AS genre
              FROM catalog_edition e JOIN catalog_group g ON g.id=e.group_id JOIN catalog_artist a ON a.id=g.artist_id
              LEFT JOIN catalog_edition_art art ON art.edition_id=e.id
             LEFT JOIN (SELECT edition_id,count(*) AS n,sum(seconds) AS duration FROM track WHERE available=1
                        GROUP BY edition_id) t ON t.edition_id=e.id) albums
-            """;
+            """.formatted(ARTIST_COVER);
     private static final String SONGS =
             """
             SELECT t.id,t.title,t.artist,t.seconds AS duration,t.disc AS "discNumber",t.position AS track,
@@ -48,11 +56,11 @@ final class Catalog {
                             WHERE t.available=1 GROUP BY g.artist_id
                         )
                         SELECT a.id,a.name,
-                           (SELECT 'artist:' || source_artist_id || ':' || revision FROM display_artist_art WHERE artist_id=a.id) AS "coverArt",
+                           %s AS "coverArt",
                            summary.genre,summary.album_count AS "albumCount"
                           FROM summary JOIN catalog_artist a ON a.id=summary.artist_id
                         ORDER BY lower(a.name),a.id
-                        """);
+                        """.formatted(ARTIST_COVER));
         var indexes = new LinkedHashMap<String, List<Map<String, Object>>>();
         for (var artist : artists) {
             String name = (String) artist.get("name");
@@ -85,18 +93,18 @@ final class Catalog {
         return one(
                 db,
                 """
-                SELECT a.id,a.name,(SELECT 'artist:' || source_artist_id || ':' || revision FROM display_artist_art WHERE artist_id=a.id) AS "coverArt"
+                SELECT a.id,a.name,%s AS "coverArt"
                 FROM catalog_artist a WHERE a.id=(SELECT primary_id FROM artist_identity WHERE id=?)
-                """,
+                """.formatted(ARTIST_COVER),
                 id);
     }
 
     static List<Map<String, Object>> artistSummaries(Connection db, String placeholders, Object[] ids)
             throws SQLException {
         return rows(db, """
-                SELECT a.id,a.name,(SELECT 'artist:' || source_artist_id || ':' || revision FROM display_artist_art WHERE artist_id=a.id) AS "coverArt"
+                SELECT a.id,a.name,%s AS "coverArt"
                 FROM catalog_artist a WHERE a.id IN
-                """ + placeholders, ids);
+                """.formatted(ARTIST_COVER) + placeholders, ids);
     }
 
     static List<Map<String, Object>> editions(Connection db, String clause, Object... args)
@@ -155,6 +163,46 @@ final class Catalog {
         };
     }
 
+    static List<Map<String, Object>> albumGroups(
+            Connection db, String artistId, String user, boolean includeAlbums) throws SQLException {
+        var groups = rows(db, """
+                SELECT id,title AS name FROM catalog_group WHERE
+                artist_id=(SELECT primary_id FROM artist_identity WHERE id=?) ORDER BY title,id
+                """, artistId);
+        if (!includeAlbums || groups.isEmpty()) return groups;
+        var options = new HashMap<Object, List<Map<String, Object>>>();
+        for (var edition : editions(db, """
+                WHERE "artistId"=(SELECT primary_id FROM artist_identity WHERE id=?)
+                AND "songCount">0 ORDER BY created,id
+                """, artistId)) {
+            options.computeIfAbsent(edition.get("sparrowAlbumGroupId"), unused -> new ArrayList<>())
+                    .add(edition);
+        }
+        var preferences = new HashMap<Object, Object>();
+        for (var row : rows(db, """
+                SELECT p.group_id,p.edition_id FROM preference p JOIN catalog_group g ON g.id=p.group_id
+                WHERE p.listener=? AND g.artist_id=(SELECT primary_id FROM artist_identity WHERE id=?)
+                """, user, artistId)) {
+            preferences.put(row.get("group_id"), row.get("edition_id"));
+        }
+        for (var group : groups) {
+            Object id = group.get("id");
+            resolvedEdition(options.getOrDefault(id, List.of()), preferences.get(id))
+                    .ifPresent(edition -> group.put("album", edition));
+        }
+        return groups;
+    }
+
+    private static Optional<Map<String, Object>> resolvedEdition(
+            List<Map<String, Object>> options, Object preferred) {
+        var available =
+                options.stream().filter(e -> ((Number) e.get("songCount")).intValue() > 0).toList();
+        return available.stream()
+                .filter(e -> e.get("id").equals(preferred))
+                .findFirst()
+                .or(() -> available.stream().findFirst());
+    }
+
     static Map<String, Object> albumGroup(Connection db, String groupId, String user)
             throws SQLException {
         var group =
@@ -173,13 +221,7 @@ final class Catalog {
                         groupId);
         Object preferred = preferences.isEmpty() ? null : preferences.getFirst().get("edition_id");
         if (preferred != null) group.put("preferredEditionId", preferred);
-        var available =
-                options.stream().filter(e -> ((Number) e.get("songCount")).intValue() > 0).toList();
-        var selected =
-                available.stream()
-                        .filter(e -> e.get("id").equals(preferred))
-                        .findFirst()
-                        .or(() -> available.stream().findFirst());
+        var selected = resolvedEdition(options, preferred);
         if (selected.isPresent()) {
             String id = (String) selected.get().get("id");
             group.put("resolvedEditionId", id);

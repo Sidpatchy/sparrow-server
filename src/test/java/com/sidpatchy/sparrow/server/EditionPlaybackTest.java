@@ -191,6 +191,13 @@ class EditionPlaybackTest {
         var view = api("alice", "getSparrowAlbumGroup", group).get("albumGroup");
         assertEquals(5, view.get("edition").size());
         assertEquals(preferred, view.get("resolvedEditionId").asText());
+        var aliceSummary = api("alice", "getSparrowAlbumGroups", "artistId=" + artist + "&includeAlbums=true")
+                .at("/albumGroups/group/0/album");
+        assertEquals(preferred, aliceSummary.path("id").asText());
+        assertFalse(aliceSummary.has("song"));
+        assertEquals(defaultEdition,
+                api("bob", "getSparrowAlbumGroups", "artistId=" + artist + "&includeAlbums=true")
+                        .at("/albumGroups/group/0/album/id").asText());
         var overview = api("alice", "getSparrowLibraryOverview", "").get("libraryOverview");
         assertEquals(1, overview.get("albums").asInt());
         assertEquals(10, overview.get("tracks").asInt());
@@ -232,6 +239,9 @@ class EditionPlaybackTest {
         var fallback = api("alice", "getSparrowAlbumGroup", group).get("albumGroup");
         assertEquals(preferred, fallback.get("preferredEditionId").asText());
         assertEquals(defaultEdition, fallback.get("resolvedEditionId").asText());
+        assertEquals(defaultEdition,
+                api("alice", "getSparrowAlbumGroups", "artistId=" + artist + "&includeAlbums=true")
+                        .at("/albumGroups/group/0/album/id").asText());
     }
 
     @Test

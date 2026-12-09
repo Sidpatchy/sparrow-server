@@ -872,7 +872,7 @@ paths:
       operationId: getSparrowAlbumGroups
       summary: List album groups for an artist
       description: One entry per album identity, including groups without available tracks. Requires sparrowEditions
-        v1.
+        v1. Servers advertising sparrowAlbumGroupSummaries v1 can include resolved album summaries without tracklists.
       parameters:
       - {$ref: '#/components/parameters/ClientVersion'}
       - {$ref: '#/components/parameters/ClientName'}
@@ -881,6 +881,10 @@ paths:
         in: query
         required: true
         schema: {type: string}
+      - name: includeAlbums
+        in: query
+        schema: {type: boolean, default: false}
+        description: Include the listener's resolved available album summary for each group.
       - {$ref: '#/components/parameters/Callback'}
       responses:
         '200': {$ref: '#/components/responses/GetSparrowAlbumGroups'}
@@ -906,6 +910,7 @@ paths:
                 required: [artistId]
                 properties:
                   artistId: {type: string}
+                  includeAlbums: {type: boolean, default: false}
       responses:
         '200': {$ref: '#/components/responses/GetSparrowAlbumGroups'}
         '500': {description: Unexpected internal failure (may be a non-Subsonic HTTP response).}
@@ -6783,6 +6788,8 @@ components:
                 versions: [1]
               - name: sparrowEditions
                 versions: [1]
+              - name: sparrowAlbumGroupSummaries
+                versions: [1]
               - name: sparrowPlexArchive
                 versions: [1]
               - name: sonicSimilarity
@@ -8952,6 +8959,9 @@ components:
         name:
           type: string
           xml: {attribute: true}
+        album:
+          $ref: '#/components/schemas/Album'
+          description: Resolved available edition summary, included on request. No tracklist.
     AlbumGroup:
       type: object
       required: [id, name, artistId, edition]
