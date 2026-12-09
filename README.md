@@ -273,8 +273,8 @@ and unlinked records.
 
 ## Web player
 
-Build the sibling `sparrow-player` repository with `./gradlew wasmJsBrowserDistribution`,
-then set `SPARROW_PLAYER_DIR` to its `build/dist/wasmJs/productionExecutable`
+Build the sibling `sparrow-player` repository with `./gradlew :composeApp:wasmJsBrowserDistribution`,
+then set `SPARROW_PLAYER_DIR` to its `composeApp/build/dist/wasmJs/productionExecutable`
 directory before starting Sparrow. The static UI is served at `/player/` on the
 same origin as the API. Point this variable at the built distribution (not a
 source tree or database directory). The server remains usable with other clients
