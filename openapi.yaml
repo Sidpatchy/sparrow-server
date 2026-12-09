@@ -10026,6 +10026,8 @@ components:
           type: string
           xml: {attribute: true}
         phase: {type: string}
+        operation: {type: string, enum: [scan, metadata]}
+        metadataChecked: {type: integer, description: Total metadata and artwork items checked across all refresh phases.}
         startedAt: {type: integer}
         finishedAt: {type: integer}
         updatedAt: {type: integer}

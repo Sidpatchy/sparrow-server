@@ -177,6 +177,73 @@ class ImportIntegrationTest {
     }
 
     @Test
+    void metadataRefreshReportsCheckedItemsAndPersistsFailures() throws Exception {
+        var db = new Database(root.resolve("metadata.sqlite"));
+        var folder = Files.createDirectory(root.resolve("album"));
+        assertEquals(0, new ProcessBuilder("ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                "sine=duration=1", "-metadata", "title=Song", "-metadata", "artist=Artist",
+                "-metadata", "album=Album", folder.resolve("01.flac").toString()).start().waitFor());
+        EditionImporter.scan(db, folder, null);
+        var provider = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        provider.createContext("/", request -> {
+            try (request) {
+                if (request.getRequestURI().getPath().equals("/release-group")) {
+                    entered.countDown();
+                    try {
+                        release.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    request.sendResponseHeaders(400, -1);
+                } else {
+                    // An incomplete artist result avoids external fallback lookups.
+                    byte[] json = "{\"count\":1,\"artists\":[]}".getBytes(StandardCharsets.UTF_8);
+                    request.sendResponseHeaders(200, json.length);
+                    request.getResponseBody().write(json);
+                }
+            }
+        });
+        provider.start();
+        db.write(c -> {
+            update(c, "INSERT INTO server_setting(name,value) VALUES('provider.musicBrainzUrl',?)",
+                    "http://127.0.0.1:" + provider.getAddress().getPort());
+            return null;
+        });
+        var scan = new LibraryScan(db);
+        try {
+            var started = Responses.JSON.valueToTree(scan.enrich(null, null)).path("scanStatus");
+            assertTrue(started.path("scanning").asBoolean());
+            assertEquals("metadata", started.path("operation").asText());
+            assertTrue(entered.await(10, java.util.concurrent.TimeUnit.SECONDS));
+            var running = Responses.JSON.valueToTree(scan.report()).path("scanStatus");
+            assertEquals("Checking release metadata", running.path("phase").asText());
+            assertEquals(0, running.path("phaseCompleted").asInt());
+            assertEquals(1, running.path("phaseTotal").asInt());
+            assertTrue(running.path("currentPath").asText().contains("Album"));
+            release.countDown();
+            var deadline = System.nanoTime() + java.time.Duration.ofSeconds(15).toNanos();
+            var finished = running;
+            while (finished.path("scanning").asBoolean()) {
+                assertTrue(System.nanoTime() < deadline, finished.toString());
+                Thread.sleep(100);
+                finished = Responses.JSON.valueToTree(scan.report()).path("scanStatus");
+            }
+            assertEquals("Completed with issues", finished.path("phase").asText());
+            assertEquals(3, finished.path("metadataChecked").asInt());
+            assertEquals(1, finished.path("issueCount").asInt());
+            assertTrue(finished.at("/issues/0/reason").asText().contains("HTTP 400"));
+            var restored = Responses.JSON.valueToTree(new LibraryScan(db).report()).path("scanStatus");
+            assertEquals(finished, restored);
+        } finally {
+            release.countDown();
+            scan.stop();
+            provider.stop(0);
+        }
+    }
+
+    @Test
     void recognitionUsesFingerprintThenCachesTheEntireRelease() throws Exception {
         Path folder = Files.createDirectory(root.resolve("untagged"));
         assertEquals(

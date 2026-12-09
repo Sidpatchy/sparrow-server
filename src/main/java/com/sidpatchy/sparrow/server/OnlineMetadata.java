@@ -25,6 +25,8 @@ final class OnlineMetadata {
     private final Recognition mb;
     private final String userAgent;
 
+    record Progress(String phase, String current, int completed, int total, int checked) {}
+
     OnlineMetadata(Database db) throws java.sql.SQLException {
         this.db = db;
         this.mb = Recognition.configured(db);
@@ -33,14 +35,14 @@ final class OnlineMetadata {
 
     void refresh(String scope, String id) throws Exception {
         var failures = new ArrayList<Exception>();
-        refresh(scope, id, path -> {}, (path, e) -> {
+        refresh(scope, id, progress -> {}, (path, e) -> {
             failures.add(e);
             org.slf4j.LoggerFactory.getLogger(OnlineMetadata.class).warn("Metadata failed for {}", path, e);
         });
         if (!failures.isEmpty()) throw new IOException(failures.size() + " online metadata lookups failed", failures.getFirst());
     }
 
-    void refresh(String scope, String id, java.util.function.Consumer<String> progress,
+    void refresh(String scope, String id, java.util.function.Consumer<Progress> progress,
                  java.util.function.BiConsumer<String, Exception> issue) throws Exception {
         boolean all = scope == null;
         var groups =
@@ -62,15 +64,20 @@ final class OnlineMetadata {
                                                         ? " AND a.id=? AND a.musicbrainz_id IS NULL"
                                                         : " AND e.id=?"),
                                 all ? new Object[0] : new Object[] {id}));
+        String phase = "Checking release metadata";
+        int checked = 0;
+        progress.accept(new Progress(phase, "", 0, groups.size(), checked));
         for (var group : groups) {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-            String path = "Release: " + group.get("title");
-            progress.accept(path);
+            String path = "Release: " + group.get("artist") + " — " + group.get("title");
+            progress.accept(new Progress(phase, path, checked, groups.size(), checked));
             try {
                 enrichGroup(group);
             } catch (IOException e) {
                 issue.accept(path, e);
             }
+            checked++;
+            progress.accept(new Progress(phase, path, checked, groups.size(), checked));
         }
         var editions =
                 db.read(c ->
@@ -91,15 +98,20 @@ final class OnlineMetadata {
                                 !all && scope.equals("edition")
                                         ? new Object[] {id}
                                         : new Object[0]));
+        phase = "Checking album covers";
+        int done = 0;
+        progress.accept(new Progress(phase, "", done, editions.size(), checked));
         for (var edition : editions) {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-            String path = "Cover: " + edition.get("folder");
-            progress.accept(path);
+            String path = "Cover: " + edition.get("title") + " — " + edition.get("folder");
+            progress.accept(new Progress(phase, path, done, editions.size(), checked));
             try {
                 covers(edition, !all);
             } catch (IOException e) {
                 issue.accept(path, e);
             }
+            checked++;
+            progress.accept(new Progress(phase, path, ++done, editions.size(), checked));
         }
         var artists =
                 db.read(c ->
@@ -120,15 +132,20 @@ final class OnlineMetadata {
                                 !all && scope.equals("artist")
                                         ? new Object[] {id}
                                         : new Object[0]));
+        phase = "Checking artist portraits";
+        done = 0;
+        progress.accept(new Progress(phase, "", done, artists.size(), checked));
         for (var artist : artists) {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
             String path = "Portrait: " + artist.get("name");
-            progress.accept(path);
+            progress.accept(new Progress(phase, path, done, artists.size(), checked));
             try {
                 portraits(artist, !all);
             } catch (IOException e) {
                 issue.accept(path, e);
             }
+            checked++;
+            progress.accept(new Progress(phase, path, ++done, artists.size(), checked));
         }
     }
 

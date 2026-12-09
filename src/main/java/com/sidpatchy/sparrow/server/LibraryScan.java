@@ -19,11 +19,13 @@ final class LibraryScan {
     private final AtomicBoolean scanning = new AtomicBoolean();
     private volatile Thread worker;
     private volatile String phase = "Ready to scan";
+    private volatile String operation = "scan";
     private volatile String current = "";
     private volatile long startedAt, finishedAt, updatedAt;
     private long savedAt;
     private volatile int discovered, completed, unchanged, failed;
     private volatile int phaseCompleted, phaseTotal;
+    private volatile int metadataChecked;
     private final Map<Path, String> activeFiles = new ConcurrentHashMap<>();
     private final List<Issue> issues = new java.util.concurrent.CopyOnWriteArrayList<>();
     record Issue(String phase, String path, String reason) {}
@@ -35,6 +37,8 @@ final class LibraryScan {
             try {
                 var report = Responses.JSON.readTree((String) saved.getFirst().get("payload"));
                 phase = report.path("scanning").asBoolean() ? "Interrupted" : report.path("phase").asText();
+                operation = report.path("operation").asText("scan");
+                metadataChecked = report.path("metadataChecked").asInt();
                 startedAt = report.path("startedAt").asLong();
                 finishedAt = report.path("finishedAt").asLong();
                 updatedAt = report.path("updatedAt").asLong();
@@ -127,10 +131,12 @@ final class LibraryScan {
         return result;
     }
 
-    private LinkedHashMap<String, Object> snapshot() {
+    private synchronized LinkedHashMap<String, Object> snapshot() {
         var result = new LinkedHashMap<String, Object>();
         result.put("scanning", scanning.get());
         result.put("phase", phase);
+        result.put("operation", operation);
+        result.put("metadataChecked", metadataChecked);
         result.put("startedAt", startedAt);
         result.put("finishedAt", finishedAt);
         result.put("updatedAt", updatedAt);
@@ -145,7 +151,7 @@ final class LibraryScan {
         return result;
     }
 
-    Map<String, ?> report() throws SQLException {
+    synchronized Map<String, ?> report() throws SQLException {
         var result = statusFields();
         result.put("currentPath", current);
         result.put("issues", List.copyOf(issues));
@@ -166,6 +172,8 @@ final class LibraryScan {
     }
 
     private void reset() {
+        operation = "scan";
+        metadataChecked = 0;
         phase = "Discovering music";
         current = "";
         startedAt = updatedAt = System.currentTimeMillis();
@@ -192,13 +200,17 @@ final class LibraryScan {
         if (!scanning.compareAndSet(false, true))
             throw new Server.ApiError(10, "A library scan or metadata refresh is already running");
         reset();
+        operation = "metadata";
+        phase = "Preparing metadata refresh";
         worker =
                 Thread.startVirtualThread(() -> {
                     try {
-                        phase = "Refreshing online metadata";
                         saveReport();
-                        new OnlineMetadata(db).refresh(scope, id, this::activity, this::issue);
+                        new OnlineMetadata(db).refresh(scope, id, this::metadataProgress, this::issue);
                         phase = issues.isEmpty() ? "Completed" : "Completed with issues";
+                    } catch (InterruptedException e) {
+                        phase = "Interrupted";
+                        Thread.currentThread().interrupt();
                     } catch (Exception e) {
                         issue(id == null ? "Library" : id, e);
                         phase = "Failed";
@@ -221,6 +233,22 @@ final class LibraryScan {
                 org.slf4j.LoggerFactory.getLogger(LibraryScan.class).warn("Cannot checkpoint scan progress", e);
             }
         }
+    }
+
+    private synchronized void metadataProgress(OnlineMetadata.Progress progress) {
+        boolean changedPhase = !phase.equals(progress.phase());
+        phase = progress.phase();
+        phaseCompleted = progress.completed();
+        phaseTotal = progress.total();
+        metadataChecked = progress.checked();
+        current = progress.current();
+        if (changedPhase) {
+            try {
+                saveReport();
+            } catch (SQLException e) {
+                org.slf4j.LoggerFactory.getLogger(LibraryScan.class).warn("Cannot checkpoint metadata progress", e);
+            }
+        } else activity(current);
     }
 
     private void issue(String path, Exception e) {
@@ -332,7 +360,7 @@ final class LibraryScan {
                     phase = "Refreshing online metadata";
                     phaseCompleted = phaseTotal = 0;
                     saveReport();
-                    new OnlineMetadata(db).refresh(null, null, this::activity, this::issue);
+                    new OnlineMetadata(db).refresh(null, null, this::metadataProgress, this::issue);
                 } catch (Exception e) {
                     issue("Library", e);
                 }
