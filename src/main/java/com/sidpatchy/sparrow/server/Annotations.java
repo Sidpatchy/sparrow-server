@@ -106,6 +106,11 @@ final class Annotations {
 
     static Map<String, ?> decorate(Connection c, String user, Map<String, ?> response)
             throws SQLException {
+        return copy(response, listenerState(c, user));
+    }
+
+    static Map<String, Map<String, Object>> listenerState(Connection c, String user)
+            throws SQLException {
         var map = new HashMap<String, Map<String, Object>>();
         for (var row :
                 rows(
@@ -134,7 +139,7 @@ final class Annotations {
                             || starred.compareTo(previous) > 0)) state.put("starred", starred);
             if (row.containsKey("rating")) state.put("rating", row.get("rating"));
         }
-        return copy(response, map);
+        return map;
     }
 
     private static Map<String, Object> copy(

@@ -19,6 +19,7 @@ final class Server {
     private final Database db;
     private final Accounts accounts;
     private final LibraryScan scanner;
+    private final SonicBackfill sonicBackfill;
     private final Transcoding transcoding;
     private final DownloadEncodes downloadEncodes = new DownloadEncodes();
     private final Hls hls;
@@ -36,6 +37,7 @@ final class Server {
         this.plexAdmin = new PlexAdmin(db);
         this.accounts = new Accounts(db, users, oidc);
         this.scanner = new LibraryScan(db);
+        this.sonicBackfill = new SonicBackfill(db);
         this.podcasts = new Podcasts(db);
         this.transcoding = new Transcoding(db, podcasts);
         this.hls = new Hls(db, podcasts);
@@ -74,6 +76,7 @@ final class Server {
                             config.events.serverStopped(waveformBackfill::interrupt);
                             config.events.serverStopped(downloadEncodes::close);
                             config.events.serverStopped(scanner::stop);
+                            config.events.serverStopped(sonicBackfill::close);
                             config.events.serverStopped(hls::close);
                             config.events.serverStopped(jukebox::close);
                             config.routes.get(
@@ -117,6 +120,11 @@ final class Server {
             } catch (SQLException e) {
                 LoggerFactory.getLogger(Server.class).warn("Unable to start library scan", e);
             }
+        }
+        try {
+            sonicBackfill.start();
+        } catch (SQLException e) {
+            LoggerFactory.getLogger(Server.class).warn("Unable to start Sonic analysis", e);
         }
         return app;
     }
@@ -194,6 +202,7 @@ final class Server {
                                 "sparrowSetup",
                                 "sonicSimilarity",
                                 "sparrowGuestDJ",
+                                "sparrowSonicManagement",
                                 "sparrowStatistics",
                                 "sparrowListeningCharts",
                                 "sparrowExperience",
@@ -212,6 +221,10 @@ final class Server {
                                 "sparrowWebSession"))
                     extensions.add(Map.of("name", name, "versions", List.of(1)));
                 extensions.add(Map.of("name", "songLyrics", "versions", List.of(1, 2)));
+                if (db.read(EmbeddedSonic::enabled)) {
+                    extensions.add(Map.of("name", "sparrowSonicDiscovery", "versions", List.of(1)));
+                    extensions.add(Map.of("name", "sparrowSonicAnalysis", "versions", List.of(1)));
+                }
                 if (accounts.oidc() != null)
                     extensions.add(Map.of("name", "sparrowOidc", "versions", List.of(1)));
                 Responses.send(ctx, format, Map.of("openSubsonicExtensions", extensions));
@@ -338,6 +351,38 @@ final class Server {
                                 "refreshPodcasts" ->
                                 podcasts.handle(method, user, ctx);
                         case "getScanStatus" -> scanner.status();
+                        case "getSparrowSonicAnalysisStatus" -> {
+                            accounts.requireRole(user, "admin");
+                            yield sonicBackfill.status();
+                        }
+                        case "setSparrowSonicEnabled" -> {
+                            accounts.requireRole(user, "admin");
+                            MetadataEditor.requirePost(ctx);
+                            required(ctx, "enabled");
+                            yield sonicBackfill.enable(flag(ctx, "enabled", false));
+                        }
+                        case "setSparrowSonicAnalysisPaused" -> {
+                            accounts.requireRole(user, "admin");
+                            MetadataEditor.requirePost(ctx);
+                            required(ctx, "paused");
+                            yield sonicBackfill.pause(flag(ctx, "paused", false));
+                        }
+                        case "retrySparrowSonicAnalysis" -> {
+                            accounts.requireRole(user, "admin");
+                            MetadataEditor.requirePost(ctx);
+                            yield sonicBackfill.retry();
+                        }
+                        case "getSparrowSonicAnalysisFailures" -> {
+                            accounts.requireRole(user, "admin");
+                            yield sonicBackfill.failures(integer(ctx, "size", 100, 1, 500),
+                                    integer(ctx, "offset", 0, 0, Integer.MAX_VALUE));
+                        }
+                        case "startSparrowRadio", "continueSparrowRadio" ->
+                                SonicRadio.handle(db, user, ctx, method.startsWith("continue"));
+                        case "getSparrowSonicAnalysis" -> {
+                            accounts.requireRole(user, "stream");
+                            yield db.read(c -> SonicAnalysisStore.describe(c, required(ctx, "id")));
+                        }
                         case "getSparrowScanReport" -> {
                             accounts.requireRole(user, "admin");
                             yield scanner.report();

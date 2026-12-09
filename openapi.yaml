@@ -3486,6 +3486,110 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/GetScanStatus'}
         '500': {description: Unexpected internal failure (may be a non-Subsonic HTTP response).}
+  /rest/getSparrowSonicAnalysisStatus:
+    get:
+      tags: [System]
+      operationId: getSparrowSonicAnalysisStatus
+      summary: Administrator Sonic status, versioned coverage and active analysis.
+      responses:
+        '200': {$ref: '#/components/responses/SparrowSonicAnalysisStatus'}
+  /rest/setSparrowSonicEnabled:
+    post:
+      tags: [System]
+      operationId: setSparrowSonicEnabled
+      summary: Enable the embedded Sonic engine and resumable analyzer; disabled by default.
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: {type: boolean}
+      responses:
+        '200': {$ref: '#/components/responses/SparrowSonicAnalysisStatus'}
+  /rest/setSparrowSonicAnalysisPaused:
+    post:
+      tags: [System]
+      operationId: setSparrowSonicAnalysisPaused
+      summary: Pause or resume the single analysis worker without disabling discovery.
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [paused]
+              properties:
+                paused: {type: boolean}
+      responses:
+        '200': {$ref: '#/components/responses/SparrowSonicAnalysisStatus'}
+  /rest/retrySparrowSonicAnalysis:
+    post:
+      tags: [System]
+      operationId: retrySparrowSonicAnalysis
+      summary: Requeue failed analyses for retry.
+      responses:
+        '200': {$ref: '#/components/responses/SparrowSonicAnalysisStatus'}
+  /rest/getSparrowSonicAnalysisFailures:
+    get:
+      tags: [System]
+      operationId: getSparrowSonicAnalysisFailures
+      summary: Administrator list of persisted analysis failures.
+      parameters:
+      - {name: size, in: query, schema: {type: integer, minimum: 1, maximum: 500, default: 100}}
+      - {name: offset, in: query, schema: {type: integer, minimum: 0, default: 0}}
+      responses:
+        '200': {$ref: '#/components/responses/SparrowSonicAnalysisFailures'}
+  /rest/getSparrowSonicAnalysis:
+    get:
+      tags: [Music]
+      operationId: getSparrowSonicAnalysis
+      summary: Versioned acoustic analysis for an available track, including baseline coverage.
+      parameters:
+      - {name: id, in: query, required: true, schema: {type: string}}
+      responses:
+        '200': {$ref: '#/components/responses/SparrowSonicAnalysis'}
+  /rest/startSparrowRadio:
+    post:
+      tags: [Music]
+      operationId: startSparrowRadio
+      summary: Start seedless or seeded radio with optional ordered actual listening evidence.
+      description: Requires stream access and the enabled sparrowSonicDiscovery extension. Omit seedId for seedless radio. A supplied seed is already playing and is not returned in the first batch. Reuse requestId and identical parameters to retry.
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [requestId]
+              properties:
+                requestId: {type: string, maxLength: 128}
+                seedId: {type: string}
+                count: {type: integer, minimum: 1, maximum: 500, default: 25}
+                played: {type: string, description: 'JSON array of up to 128 objects with id and optional fraction (0–1), oldest to newest.'}
+      responses:
+        '200': {$ref: '#/components/responses/SparrowSonicRadio'}
+  /rest/continueSparrowRadio:
+    post:
+      tags: [Music]
+      operationId: continueSparrowRadio
+      summary: Continue an owned station without changing the original anchor.
+      description: Supply the previous revision and only new actual playback observations. Reuse the same requestId and parameters for network retries; a different request at an old revision is rejected.
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [stationId, revision, requestId]
+              properties:
+                stationId: {type: string}
+                revision: {type: integer, minimum: 1}
+                requestId: {type: string, maxLength: 128}
+                count: {type: integer, minimum: 1, maximum: 500, default: 25}
+                played: {type: string, description: 'JSON array of up to 128 new played-track observations, oldest to newest.'}
+      responses:
+        '200': {$ref: '#/components/responses/SparrowSonicRadio'}
   /rest/getSparrowScanReport:
     get:
       tags: [System]
@@ -7807,6 +7911,123 @@ components:
           schema: {$ref: '#/components/schemas/GetScanStatusEnvelope'}
         application/javascript:
           schema: {type: string, description: JSONP callback wrapper.}
+    SparrowSonicAnalysisStatus:
+      description: Administrator Sonic analysis status.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [subsonic-response]
+            properties:
+              subsonic-response:
+                oneOf:
+                - {$ref: '#/components/schemas/Failure'}
+                - allOf:
+                  - {$ref: '#/components/schemas/Success'}
+                  - type: object
+                    required: [sonicAnalysisStatus]
+                    properties:
+                      sonicAnalysisStatus:
+                        type: object
+                        required: [enabled, paused, active, analysisVersion, total, baseline, completed, running, pending, failed, unhashedTracks]
+                        properties:
+                          enabled: {type: boolean}
+                          paused: {type: boolean}
+                          active: {type: boolean}
+                          analysisVersion: {type: integer}
+                          total: {type: integer, description: Distinct available decoded audio hashes.}
+                          baseline: {type: integer, description: Available hashes with whole-track features.}
+                          completed: {type: integer}
+                          running: {type: integer}
+                          pending: {type: integer}
+                          failed: {type: integer}
+                          unhashedTracks: {type: integer}
+                          currentPath: {type: string}
+                          currentAudioHash: {type: string}
+                          workerError: {type: string}
+    SparrowSonicAnalysisFailures:
+      description: Persisted analysis failures.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [subsonic-response]
+            properties:
+              subsonic-response:
+                oneOf:
+                - {$ref: '#/components/schemas/Failure'}
+                - allOf:
+                  - {$ref: '#/components/schemas/Success'}
+                  - type: object
+                    required: [sonicAnalysisFailures]
+                    properties:
+                      sonicAnalysisFailures:
+                        type: object
+                        required: [failure]
+                        properties:
+                          failure:
+                            type: array
+                            items:
+                              type: object
+                              required: [audioHash, version, attempts, error, updated]
+                              properties:
+                                audioHash: {type: string}
+                                version: {type: integer}
+                                attempts: {type: integer}
+                                error: {type: string}
+                                updated: {type: integer}
+                                path: {type: string}
+    SparrowSonicAnalysis:
+      description: Versioned acoustic results.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [subsonic-response]
+            properties:
+              subsonic-response:
+                oneOf:
+                - {$ref: '#/components/schemas/Failure'}
+                - allOf:
+                  - {$ref: '#/components/schemas/Success'}
+                  - type: object
+                    required: [sonicAnalysis]
+                    properties:
+                      sonicAnalysis:
+                        type: object
+                        required: [audioHash, version, complete, features, opening, closing, durationSeconds]
+                        properties:
+                          audioHash: {type: string}
+                          version: {type: integer}
+                          complete: {type: boolean}
+                          features: {type: array, items: {type: number}}
+                          opening: {type: array, items: {type: number}}
+                          closing: {type: array, items: {type: number}}
+                          durationSeconds: {type: number}
+                          waveform: {type: string, description: Base64 608 unsigned quantized samples (96 peaks then 512 loudness values).}
+    SparrowSonicRadio:
+      description: Ordered radio batch; repeated request IDs return the same still-available entries.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [subsonic-response]
+            properties:
+              subsonic-response:
+                oneOf:
+                - {$ref: '#/components/schemas/Failure'}
+                - allOf:
+                  - {$ref: '#/components/schemas/Success'}
+                  - type: object
+                    required: [sonicRadio]
+                    properties:
+                      sonicRadio:
+                        type: object
+                        required: [stationId, revision, entry]
+                        properties:
+                          stationId: {type: string}
+                          revision: {type: integer}
+                          entry: {type: array, items: {$ref: '#/components/schemas/Song'}}
     SparrowScanSettings:
       description: Administrator scan policy.
       content:

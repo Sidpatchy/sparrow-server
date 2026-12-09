@@ -623,6 +623,7 @@ final class EditionImporter {
                     song.samplingRate(),
                     song.bitDepth(),
                     song.bitRate());
+            SonicAnalysisStore.recordBaseline(db, song.audio());
         }
     }
 }

@@ -9,6 +9,10 @@ and album recommendation extensions. No Sparrow client is required.
 Install a JDK 25 and put `ffmpeg` and `ffprobe` on `PATH`. For AcoustID lookup,
 use an FFmpeg build with the `chromaprint` muxer (`ffmpeg -muxers`). From the repository root:
 
+The build uses the sibling `sparrow-sonic` checkout (or the published
+`com.sidpatchy.sparrow:sonic-core:0.1.0-SNAPSHOT` artifact in Maven Local).
+Use `-PsparrowSonicDir=/path/to/sparrow-sonic` to build against a different checkout.
+
 ```sh
 ./gradlew test installDist
 sparrow=./build/install/sparrow-server/bin/sparrow-server
@@ -32,6 +36,14 @@ a fresh database becomes administrator. Password changes, accounts, and roles
 persist in SQL. Later startups can omit `SPARROW_USERS`. Removing an environment
 entry does not disable the persisted account; use the `deleteUser` API to
 deactivate it. Deactivation retains all listening history.
+
+Sparrow Sonic is disabled by default. Administrators can enable it in the
+player's Server settings, pause/resume its single CPU worker, see analysis
+coverage and errors, and retry failures. Existing six-value analysis is
+available immediately after migration; opening/closing analysis is backfilled
+by decoded audio identity. Existing track IDs, waveform caches and listening
+history are retained. When enabled, the player exposes seedless Radio on Home
+and Start Radio in the playing-track menu.
 
 For graphical first-time setup, start a fresh server without `SPARROW_USERS` or
 OIDC configuration. Sparrow prints a one-time setup code in the server console.

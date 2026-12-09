@@ -6,6 +6,7 @@ group = "com.sidpatchy.sparrow"
 
 repositories {
     mavenCentral()
+    mavenLocal()
 }
 
 java {
@@ -21,6 +22,7 @@ dependencies {
     implementation("org.apache.lucene:lucene-core:10.6.0")
     implementation("net.jthink:jaudiotagger:3.0.1")
     implementation("com.ibm.icu:icu4j:78.1")
+    implementation("com.sidpatchy.sparrow:sonic-core:0.1.0-SNAPSHOT")
     runtimeOnly("org.apache.logging.log4j:log4j-slf4j2-impl:2.26.1")
     runtimeOnly("org.apache.logging.log4j:log4j-jul:2.26.1")
     testImplementation("org.junit.jupiter:junit-jupiter:6.1.3")

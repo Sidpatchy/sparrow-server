@@ -34,6 +34,7 @@ final class Sonic {
 
     static Map<String, ?> tracks(Connection c, String start, String end, int count)
             throws SQLException {
+        if (EmbeddedSonic.enabled(c)) return EmbeddedSonic.tracks(c, start, end, count);
         var points = new LinkedHashMap<String, Point>();
         for (var row :
                 rows(
@@ -83,6 +84,7 @@ final class Sonic {
     }
 
     static Map<String, ?> nextAlbum(Connection c, String seed, String user) throws SQLException {
+        if (EmbeddedSonic.enabled(c)) return EmbeddedSonic.nextAlbum(c, seed, user);
         var seedRow =
                 one(
                         c,
@@ -121,6 +123,7 @@ final class Sonic {
 
     static List<Map<String, Object>> similarArtists(Connection c, String id, int limit)
             throws SQLException {
+        if (EmbeddedSonic.enabled(c)) return EmbeddedSonic.similarArtists(c, id, limit);
         var totals = new LinkedHashMap<String, double[]>();
         var counts = new HashMap<String, Integer>();
         for (var row :
