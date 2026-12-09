@@ -69,6 +69,7 @@ final class Server {
                                     files.directory =
                                             Path.of(playerDirectory).toAbsolutePath().toString();
                                     files.location = io.javalin.http.staticfiles.Location.EXTERNAL;
+                                    files.headers = Map.of("Cache-Control", "no-cache");
                                 });
                             }
                             config.events.serverStopped(search::close);
