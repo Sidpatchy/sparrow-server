@@ -527,3 +527,7 @@ Snapshots include covers, recognition results, analyses, Plex archives,
 preferences, accounts (encrypted), and listening history. Back up the music and
 account encryption key separately. Generated HLS audio and transcode decisions
 are temporary and are not part of the database backup.
+
+## License
+
+Sparrow Server is licensed under the [GNU Affero General Public License, version 3 only](LICENSE) (`AGPL-3.0-only`).
