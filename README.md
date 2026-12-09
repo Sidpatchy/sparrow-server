@@ -268,6 +268,10 @@ same origin as the API. Point this variable at the built distribution (not a
 source tree or database directory). The server remains usable with other clients
 when no web distribution is configured.
 
+For an unattended deployment, set `SPARROW_MUSIC_ROOTS` to the mounted music
+directory and `SPARROW_SCAN_ON_START=true` to begin scanning asynchronously
+when the server starts, even before the first administrator is created.
+
 ## API
 
 The versioned [OpenAPI 3.1 specification](openapi.yaml) documents all implemented

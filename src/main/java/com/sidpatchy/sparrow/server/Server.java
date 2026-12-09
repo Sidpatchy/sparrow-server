@@ -51,7 +51,7 @@ final class Server {
                         LoggerFactory.getLogger(Server.class).warn("Waveform backfill failed", e);
                     }
                 });
-        return Javalin.create(
+        var app = Javalin.create(
                         config -> {
                             String playerDirectory = System.getenv("SPARROW_PLAYER_DIR");
                             if (playerDirectory != null && !playerDirectory.isBlank()) {
@@ -104,6 +104,14 @@ final class Server {
                                     "/auth/credentials/{id}", ctx -> oidcRoute(ctx, "revoke"));
                         })
                 .start(host, port);
+        if (Boolean.parseBoolean(System.getenv("SPARROW_SCAN_ON_START"))) {
+            try {
+                scanner.start();
+            } catch (SQLException e) {
+                LoggerFactory.getLogger(Server.class).warn("Unable to start library scan", e);
+            }
+        }
+        return app;
     }
 
     private void oidcRoute(Context ctx, String action) throws Exception {
