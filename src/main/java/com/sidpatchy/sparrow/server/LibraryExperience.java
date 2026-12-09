@@ -92,7 +92,8 @@ final class LibraryExperience {
                 try (var in =
                         new java.security.DigestInputStream(
                                 java.nio.file.Files.newInputStream(file), digest)) {
-                    in.transferTo(java.io.OutputStream.nullOutputStream());
+                    byte[] buffer = new byte[256 * 1024];
+                    while (in.read(buffer) != -1) BackgroundWork.checkpoint();
                 }
                 if (!hash.equals(java.util.HexFormat.of().formatHex(digest.digest())))
                     throw new Missing("Track changed; rescan the edition");
@@ -103,6 +104,7 @@ final class LibraryExperience {
                         Math.max(1, ((Number) row.get("seconds")).longValue())
                                 * WAVEFORM_SAMPLE_RATE;
                 long index = 0;
+                BackgroundWork.checkpoint();
                 Process process =
                         Audio.ffmpeg(
                                 file,
@@ -119,6 +121,7 @@ final class LibraryExperience {
                     byte[] buffer = new byte[8192];
                     int size;
                     while ((size = input.readNBytes(buffer, 0, buffer.length)) > 0) {
+                        BackgroundWork.checkpoint();
                         var bytes = ByteBuffer.wrap(buffer, 0, size).order(ByteOrder.LITTLE_ENDIAN);
                         while (bytes.remaining() >= 2) {
                             int bin = (int) Math.min(BINS - 1, index * BINS / samples);
@@ -157,8 +160,9 @@ final class LibraryExperience {
                                 .map(level -> Math.pow((level + 35) / 35, 2.4))
                                 .boxed()
                                 .toList());
+                BackgroundWork.checkpoint();
                 var probe =
-                        new ProcessBuilder(
+                        BackgroundWork.audioTool(List.of(
                                         "ffprobe",
                                         "-v",
                                         "error",
@@ -170,7 +174,7 @@ final class LibraryExperience {
                                         "stream=sample_rate,bits_per_raw_sample,bits_per_sample",
                                         "-of",
                                         "json",
-                                        file.toString())
+                                        file.toString()))
                                 .redirectError(ProcessBuilder.Redirect.DISCARD)
                                 .start();
                 var stream = Responses.JSON.readTree(Audio.output(probe)).path("streams").path(0);

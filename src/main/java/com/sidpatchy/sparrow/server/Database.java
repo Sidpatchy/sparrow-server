@@ -21,6 +21,7 @@ final class Database {
     private final String url;
     private final boolean postgres;
     private final Path keyPath;
+    final BackgroundWork background = new BackgroundWork();
 
     Database(Path path) throws IOException, SQLException {
         Files.createDirectories(path.toAbsolutePath().getParent());

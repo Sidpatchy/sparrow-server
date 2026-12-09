@@ -13,6 +13,10 @@ final class RawStream {
     private static final Pattern RANGE = Pattern.compile("bytes=(\\d*)-(\\d*)", Pattern.CASE_INSENSITIVE);
 
     static void send(Context ctx, Path path, String mime) throws IOException {
+        send(ctx, path, mime, null);
+    }
+
+    static void send(Context ctx, Path path, String mime, BackgroundWork priority) throws IOException {
         long size = Files.size(path);
         long start = 0, end = size - 1;
         String header = ctx.header("Range");
@@ -36,7 +40,7 @@ final class RawStream {
         try {
             input.skipNBytes(start);
             ctx.contentType(mime).header("Content-Length", Long.toString(length));
-            ctx.result(new FilterInputStream(input) {
+            var range = new FilterInputStream(input) {
                 private long remaining = length;
 
                 @Override public int read() throws IOException {
@@ -53,7 +57,8 @@ final class RawStream {
                     if (n > 0) remaining -= n;
                     return n;
                 }
-            });
+            };
+            ctx.result(priority == null ? range : priority.prioritize(range));
         } catch (IOException | RuntimeException e) {
             input.close();
             throw e;

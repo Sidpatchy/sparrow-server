@@ -72,6 +72,7 @@ final class Waveforms {
             String path = (String) track.get("path");
             progress.accept(path);
             try {
+                BackgroundWork.checkpoint();
                 generate(db, (String) track.get("id"), (String) track.get("audio_hash"));
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
@@ -103,6 +104,7 @@ final class Waveforms {
             samples[i] = (byte) Math.round(((Number) peak.get(i)).doubleValue() * 255);
         for (int i = 0; i < LOUDNESS; i++)
             samples[PEAKS + i] = (byte) Math.round(((Number) loudness.get(i)).doubleValue() * 255);
+        BackgroundWork.checkpoint();
         db.write(c -> {
             // A concurrent scan may have replaced the file while analysis was running.
             if (!rows(

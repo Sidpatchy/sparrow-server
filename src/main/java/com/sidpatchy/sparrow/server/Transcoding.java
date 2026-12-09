@@ -287,15 +287,13 @@ final class Transcoding {
         if (mux.equals("aac")) mux = "adts";
         options.addAll(List.of("-f", mux, "pipe:1"));
         String mime = plan.container.equals("mp4") ? "audio/mp4" : Catalog.mime(plan.container);
-        pipe(ctx, checked(track), mime, options);
+        pipe(ctx, checked(track), mime, options, db.background);
     }
 
-    static void pipe(Context ctx, Path path, String mime, List<String> options)
+    static void pipe(Context ctx, Path path, String mime, List<String> options, BackgroundWork priority)
             throws java.io.IOException {
         var process = Audio.ffmpeg(path, options.toArray(String[]::new));
-        ctx.contentType(mime)
-                .result(
-                        new java.io.FilterInputStream(process.getInputStream()) {
+        var stream = new java.io.FilterInputStream(process.getInputStream()) {
                             @Override
                             public void close() throws java.io.IOException {
                                 try {
@@ -304,6 +302,7 @@ final class Transcoding {
                                     process.destroyForcibly();
                                 }
                             }
-                        });
+                        };
+        ctx.contentType(mime).result(priority.prioritize(stream));
     }
 }

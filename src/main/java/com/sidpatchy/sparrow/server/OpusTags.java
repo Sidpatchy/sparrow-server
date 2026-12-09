@@ -3,13 +3,15 @@ package com.sidpatchy.sparrow.server;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.nio.file.Path;
 import java.util.Locale;
+import java.util.List;
 import java.util.TreeMap;
 
 /** jaudiotagger does not have an Opus reader. FFprobe reads its Vorbis comments. */
 record OpusTags(JsonNode stream, JsonNode format, TreeMap<String, String> tags) {
     static OpusTags read(Path path) throws Exception {
-        var process = new ProcessBuilder("ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe",
-                "-select_streams", "a:0", "-show_streams", "-show_format", "-of", "json", path.toString())
+        BackgroundWork.checkpoint();
+        var process = BackgroundWork.audioTool(List.of("ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe",
+                "-select_streams", "a:0", "-show_streams", "-show_format", "-of", "json", path.toString()))
                 .redirectError(ProcessBuilder.Redirect.INHERIT).start();
         var data = Responses.JSON.readTree(Audio.output(process));
         var stream = data.path("streams").required(0);

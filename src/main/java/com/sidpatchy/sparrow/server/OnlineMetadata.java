@@ -68,7 +68,7 @@ final class OnlineMetadata {
         int checked = 0;
         progress.accept(new Progress(phase, "", 0, groups.size(), checked));
         for (var group : groups) {
-            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            BackgroundWork.checkpoint();
             String path = "Release: " + group.get("artist") + " — " + group.get("title");
             progress.accept(new Progress(phase, path, checked, groups.size(), checked));
             try {
@@ -102,7 +102,7 @@ final class OnlineMetadata {
         int done = 0;
         progress.accept(new Progress(phase, "", done, editions.size(), checked));
         for (var edition : editions) {
-            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            BackgroundWork.checkpoint();
             String path = "Cover: " + edition.get("title") + " — " + edition.get("folder");
             progress.accept(new Progress(phase, path, done, editions.size(), checked));
             try {
@@ -136,7 +136,7 @@ final class OnlineMetadata {
         done = 0;
         progress.accept(new Progress(phase, "", done, artists.size(), checked));
         for (var artist : artists) {
-            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            BackgroundWork.checkpoint();
             String path = "Portrait: " + artist.get("name");
             progress.accept(new Progress(phase, path, done, artists.size(), checked));
             try {

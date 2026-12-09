@@ -14,9 +14,10 @@ import java.util.List;
 /** Version 1: native-rate, native-channel-order signed 32-bit little-endian PCM. */
 record Audio(String hash, String features) {
     static Audio analyze(Path file) throws Exception {
-        var probe = new ProcessBuilder("ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe",
+        BackgroundWork.checkpoint();
+        var probe = BackgroundWork.audioTool(List.of("ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe",
                 "-select_streams", "a:0", "-show_entries", "stream=sample_rate,channels,channel_layout",
-                "-of", "json", file.toString()).redirectError(ProcessBuilder.Redirect.INHERIT).start();
+                "-of", "json", file.toString())).redirectError(ProcessBuilder.Redirect.INHERIT).start();
         var info = Responses.JSON.readTree(output(probe)).path("streams").required(0);
         int rate = info.path("sample_rate").asInt();
         int channels = info.path("channels").asInt();
@@ -33,6 +34,7 @@ record Audio(String hash, String features) {
         double[] gains = Arrays.stream(cutoffs).map(f -> 1 - Math.exp(-2 * Math.PI * f / rate)).toArray();
         double[] filter = new double[4], energy = new double[5];
         long frames = 0;
+        BackgroundWork.checkpoint();
         var process = ffmpegBuilder(file, "-c:a", "pcm_s32le", "-f", "s32le", "pipe:1").start();
         var diagnostic = new java.io.ByteArrayOutputStream();
         Thread stderr = Thread.startVirtualThread(() -> {
@@ -49,6 +51,7 @@ record Audio(String hash, String features) {
             byte[] block = new byte[4096 * 4 * channels];
             int size;
             while ((size = in.readNBytes(block, 0, block.length)) > 0) {
+                BackgroundWork.checkpoint();
                 if (size % (4 * channels) != 0) throw new IOException("Incomplete PCM frame");
                 hash.update(block, 0, size);
                 var samples = ByteBuffer.wrap(block).order(ByteOrder.LITTLE_ENDIAN);
@@ -88,7 +91,7 @@ record Audio(String hash, String features) {
         var args = new ArrayList<>(List.of("ffmpeg", "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist",
                 "file,pipe", "-i", path.toString(), "-map", "0:a:0", "-map_metadata", "-1"));
         args.addAll(List.of(output));
-        return new ProcessBuilder(args);
+        return BackgroundWork.audioTool(args);
     }
 
     static String output(Process process) throws IOException, InterruptedException {

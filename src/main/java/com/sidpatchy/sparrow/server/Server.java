@@ -37,7 +37,7 @@ final class Server {
         this.plexAdmin = new PlexAdmin(db);
         this.accounts = new Accounts(db, users, oidc);
         this.scanner = new LibraryScan(db);
-        this.sonicBackfill = new SonicBackfill(db);
+        this.sonicBackfill = new SonicBackfill(db, scanner::isScanning);
         this.podcasts = new Podcasts(db);
         this.transcoding = new Transcoding(db, podcasts);
         this.hls = new Hls(db, podcasts);
@@ -52,14 +52,14 @@ final class Server {
             throw new IllegalStateException("Cannot load scan settings", e);
         }
         Thread waveformBackfill =
-                Thread.startVirtualThread(() -> {
+                Thread.startVirtualThread(() -> db.background.run(() -> {
                     if (startupScan) return;
                     try {
                         Waveforms.backfill(db, null);
                     } catch (SQLException e) {
                         LoggerFactory.getLogger(Server.class).warn("Waveform backfill failed", e);
                     }
-                });
+                }));
         var app = Javalin.create(
                         config -> {
                             String playerDirectory = System.getenv("SPARROW_PLAYER_DIR");
@@ -74,7 +74,7 @@ final class Server {
                             }
                             config.events.serverStopped(search::close);
                             config.events.serverStopped(plexAdmin::close);
-                            config.events.serverStopped(waveformBackfill::interrupt);
+                             config.events.serverStopped(() -> BackgroundWork.stop(waveformBackfill));
                             config.events.serverStopped(downloadEncodes::close);
                             config.events.serverStopped(scanner::stop);
                             config.events.serverStopped(sonicBackfill::close);
@@ -183,6 +183,17 @@ final class Server {
         String format = param(ctx, "f");
         boolean hlsRequest = method.equals("hls") || method.equals("hls.m3u8");
         if (hlsRequest) format = "xml";
+        // Long-lived streams must not prevent maintenance for the entire song.
+        boolean status = switch (method) {
+            case "getScanStatus", "getSparrowScanReport", "getSparrowSonicAnalysisStatus" -> true;
+            default -> false;
+        };
+        boolean interactive = !status && switch (method) {
+            case "stream", "download", "downloadSparrowAudio", "getTranscodeStream", "hls", "hls.m3u8" -> false;
+            default -> true;
+        };
+        if (interactive) db.background.beginInteractive();
+        else if (!status) db.background.touch();
         try {
             if (method.equals("getOpenSubsonicExtensions")) {
                 var extensions = new ArrayList<Map<String, Object>>();
@@ -746,6 +757,8 @@ final class Server {
             LoggerFactory.getLogger(Server.class).error("Database error in {}", method, e);
             error(ctx, format, 0, "Database error");
             if (hlsRequest) ctx.contentType("text/xml; charset=utf-8");
+        } finally {
+            if (interactive) db.background.endInteractive();
         }
     }
 
@@ -876,7 +889,7 @@ final class Server {
             }
             long offset = position(ctx, "timeOffset", 0L);
             if (("raw".equals(format) || format == null && bitrate == 0) && offset == 0) {
-                RawStream.send(ctx, path, Catalog.mime((String) track.get("suffix")));
+                RawStream.send(ctx, path, Catalog.mime((String) track.get("suffix")), db.background);
                 return;
             }
             if (format == null || format.equals("raw")) format = "mp3";
@@ -894,7 +907,7 @@ final class Server {
             if (!format.equals("flac"))
                 output.addAll(List.of("-b:a", Math.min(bitrate == 0 ? 192 : bitrate, 320) + "k"));
             output.addAll(List.of("-f", format, "pipe:1"));
-            Transcoding.pipe(ctx, path, Catalog.mime(format), output);
+            Transcoding.pipe(ctx, path, Catalog.mime(format), output, db.background);
         } catch (java.nio.file.NoSuchFileException e) {
             throw new Missing("Track is offline");
         }

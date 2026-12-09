@@ -131,7 +131,8 @@ final class Hls implements AutoCloseable {
         }
         ctx.header("Cache-Control", "private, no-store");
         RawStream.send(
-                ctx, path, file.endsWith(".m3u8") ? "application/vnd.apple.mpegurl" : "video/mp2t");
+                ctx, path, file.endsWith(".m3u8") ? "application/vnd.apple.mpegurl" : "video/mp2t",
+                db.background);
     }
 
     private void prune() {

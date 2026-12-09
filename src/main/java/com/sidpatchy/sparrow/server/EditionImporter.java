@@ -6,7 +6,6 @@ import org.jaudiotagger.audio.AudioFileIO;
 import org.jaudiotagger.tag.FieldKey;
 import org.jaudiotagger.tag.Tag;
 
-import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -92,7 +91,7 @@ final class EditionImporter {
                             .filter(EditionImporter::supported)
                             .sorted()
                             .toList()) {
-                if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+                BackgroundWork.checkpoint();
                 progress.accept(path);
                 songs.add(readSong(database, path));
             }
@@ -135,7 +134,11 @@ final class EditionImporter {
         }
         var resolved = Recognition.apply(songs, evidence);
         var localMetadata = new HashMap<Path, Lyrics>();
-        for (Song song : songs) localMetadata.put(song.path(), Lyrics.read(song.path()));
+        for (Song song : songs) {
+            BackgroundWork.checkpoint();
+            localMetadata.put(song.path(), Lyrics.read(song.path()));
+        }
+        BackgroundWork.checkpoint();
         var art = CoverArt.find(folder, songs);
         var portrait = CoverArt.artist(folder);
         String albumArtist = albumArtist(resolved);
@@ -158,6 +161,7 @@ final class EditionImporter {
         String releaseTypes =
                 releaseTypes(
                         songs, confirmed ? evidence.path("release").path("release-group") : null);
+        BackgroundWork.checkpoint();
         String scanned =
                 database.write(db -> {
                     if (relocatedEdition != null) {
@@ -286,9 +290,14 @@ final class EditionImporter {
         var file = opus == null ? AudioFileIO.read(path.toFile()) : null;
         var tag = file == null ? null : file.getTag();
         var digest = MessageDigest.getInstance("SHA-256");
-        long bytes;
+        long bytes = 0;
         try (var input = new DigestInputStream(Files.newInputStream(path), digest)) {
-            bytes = input.transferTo(OutputStream.nullOutputStream());
+            byte[] buffer = new byte[256 * 1024];
+            int count;
+            while ((count = input.read(buffer)) != -1) {
+                bytes += count;
+                BackgroundWork.checkpoint();
+            }
         }
         String hash = HexFormat.of().formatHex(digest.digest());
         var cached =

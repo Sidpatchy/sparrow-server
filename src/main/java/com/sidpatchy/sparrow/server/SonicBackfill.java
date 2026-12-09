@@ -15,6 +15,7 @@ import static com.sidpatchy.sparrow.server.SonicAnalysisStore.ANALYSIS_VERSION;
 /** Single CPU analysis worker. SQL owns the queue; decoding never holds a transaction. */
 final class SonicBackfill implements AutoCloseable {
     private final Database db;
+    private final java.util.function.BooleanSupplier scanning;
     private volatile Thread worker;
     private volatile String currentPath;
     private volatile String currentHash;
@@ -22,8 +23,9 @@ final class SonicBackfill implements AutoCloseable {
 
     private record Job(String hash, List<Map<String, Object>> sources) {}
 
-    SonicBackfill(Database db) {
+    SonicBackfill(Database db, java.util.function.BooleanSupplier scanning) {
         this.db = db;
+        this.scanning = scanning;
     }
 
     synchronized void start() throws SQLException {
@@ -37,7 +39,7 @@ final class SonicBackfill implements AutoCloseable {
             return null;
         });
         workerError = null;
-        worker = Thread.startVirtualThread(this::run);
+        worker = Thread.startVirtualThread(() -> db.background.run(this::run));
     }
 
     synchronized Map<String, ?> enable(boolean enabled) throws SQLException {
@@ -148,6 +150,13 @@ final class SonicBackfill implements AutoCloseable {
         long revision = -1;
         try {
             while (!Thread.currentThread().isInterrupted()) {
+                // Indexing already has its own workers. Resume analysis automatically when it finishes.
+                if (scanning.getAsBoolean()) {
+                    Thread.sleep(500);
+                    continue;
+                }
+                BackgroundWork.checkpoint();
+                if (scanning.getAsBoolean()) continue;
                 long next = db.read(c -> ((Number) one(c, "SELECT revision FROM catalog_state").get("revision")).longValue());
                 if (revision != next) {
                     db.write(c -> { enqueue(c); return null; });
@@ -233,18 +242,7 @@ final class SonicBackfill implements AutoCloseable {
 
     @Override
     public synchronized void close() {
-        Thread task = worker;
-        if (task == null) return;
-        task.interrupt();
-        boolean interrupted = Thread.interrupted();
-        while (task.isAlive()) {
-            try {
-                task.join();
-            } catch (InterruptedException e) {
-                interrupted = true;
-            }
-        }
+        BackgroundWork.stop(worker);
         worker = null;
-        if (interrupted) Thread.currentThread().interrupt();
     }
 }

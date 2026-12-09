@@ -241,7 +241,7 @@ final class Community {
                         || !path.equals(path.toRealPath())
                         || Files.size(path) != ((Number) song.get("bytes")).longValue())
                     throw new Missing("Track unavailable");
-                RawStream.send(ctx, path, Catalog.mime((String) song.get("suffix")));
+                RawStream.send(ctx, path, Catalog.mime((String) song.get("suffix")), db.background);
             }
         } catch (Missing e) {
             ctx.status(404).result("Share or media unavailable");

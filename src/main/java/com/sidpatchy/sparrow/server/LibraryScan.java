@@ -191,9 +191,13 @@ final class LibraryScan {
     synchronized Map<String, ?> start(boolean full) throws SQLException {
         if (scanning.compareAndSet(false, true)) {
             reset();
-            worker = Thread.startVirtualThread(() -> run(full));
+            worker = Thread.startVirtualThread(() -> db.background.run(() -> run(full)));
         }
         return status();
+    }
+
+    boolean isScanning() {
+        return scanning.get();
     }
 
     synchronized Map<String, ?> enrich(String scope, String id) throws java.sql.SQLException {
@@ -203,7 +207,7 @@ final class LibraryScan {
         operation = "metadata";
         phase = "Preparing metadata refresh";
         worker =
-                Thread.startVirtualThread(() -> {
+                Thread.startVirtualThread(() -> db.background.run(() -> {
                     try {
                         saveReport();
                         new OnlineMetadata(db).refresh(scope, id, this::metadataProgress, this::issue);
@@ -219,7 +223,7 @@ final class LibraryScan {
                     } finally {
                         finish();
                     }
-                });
+                }));
         return status();
     }
 
@@ -274,6 +278,7 @@ final class LibraryScan {
             var registered =
                     db.read(c -> Database.rows(c, "SELECT id,folder FROM edition ORDER BY folder"));
             for (var row : registered) {
+                BackgroundWork.checkpoint();
                 Path dir = Path.of((String) row.get("folder"));
                 if (Files.isDirectory(dir)) {
                     folders.add(dir);
@@ -288,10 +293,12 @@ final class LibraryScan {
                     Path base = Path.of(root).toRealPath();
                     Files.walkFileTree(base, new SimpleFileVisitor<>() {
                         @Override public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+                            if (!discoveryCheckpoint()) return FileVisitResult.TERMINATE;
                             activity(dir.toString());
                             return Thread.currentThread().isInterrupted() ? FileVisitResult.TERMINATE : FileVisitResult.CONTINUE;
                         }
                         @Override public FileVisitResult visitFile(Path path, BasicFileAttributes attrs) {
+                            if (!discoveryCheckpoint()) return FileVisitResult.TERMINATE;
                             if (!attrs.isRegularFile() || !EditionImporter.supported(path))
                                 return FileVisitResult.CONTINUE;
                         Path folder = path.getParent();
@@ -315,6 +322,7 @@ final class LibraryScan {
                     issue(root, e);
                 }
             }
+            BackgroundWork.checkpoint();
             discovered = folders.size();
             phase = "Indexing albums";
             var checkpoints = db.read(c -> Database.rows(c, "SELECT folder,fingerprint FROM scan_checkpoint"));
@@ -324,12 +332,13 @@ final class LibraryScan {
             int workers = ScanSettings.get(db).workers();
             if (folders.stream().anyMatch(folder -> folders.stream()
                     .anyMatch(other -> !folder.equals(other) && folder.startsWith(other)))) workers = 1;
-            try (var pool = Executors.newFixedThreadPool(workers)) {
+            try (var pool = Executors.newFixedThreadPool(workers,
+                    Thread.ofPlatform().name("sparrow-scan-", 0).priority(Thread.MIN_PRIORITY).factory())) {
                 var results = new ExecutorCompletionService<ScanResult>(pool);
                 for (Path folder : folders)
-                    results.submit(() -> scanFolder(folder,
+                    results.submit(() -> db.background.call(() -> scanFolder(folder,
                             !full && registeredFolders.contains(folder) ? signatures.get(folder.toString()) : null,
-                            provider));
+                            provider)));
                 try {
                     for (int i = 0; i < folders.size(); i++) {
                         switch (results.take().get()) {
@@ -338,7 +347,7 @@ final class LibraryScan {
                             case IMPORTED -> {}
                         }
                         completed++;
-                        saveReport();
+                        activity(current);
                     }
                 } catch (InterruptedException e) {
                     pool.shutdownNow();
@@ -379,18 +388,30 @@ final class LibraryScan {
 
     private enum ScanResult { IMPORTED, UNCHANGED, FAILED }
 
+    private static boolean discoveryCheckpoint() {
+        try {
+            BackgroundWork.checkpoint();
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
     private ScanResult scanFolder(Path folder, String previous, Recognition provider) throws InterruptedException {
         try {
-            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            BackgroundWork.checkpoint();
             progress(folder, folder);
             String signature = fingerprint(folder);
             if (signature.equals(previous)) return ScanResult.UNCHANGED;
+            BackgroundWork.checkpoint();
             db.write(c -> {
                 Database.update(c, "DELETE FROM scan_checkpoint WHERE folder=?", folder.toString());
                 return null;
             });
             EditionImporter.scan(db, folder, null, null, false, provider, false, path -> progress(folder, path));
             if (signature.equals(fingerprint(folder))) {
+                BackgroundWork.checkpoint();
                 db.write(c -> {
                     Database.update(c, "INSERT INTO scan_checkpoint VALUES(?,?)"
                             + " ON CONFLICT(folder) DO UPDATE SET fingerprint=excluded.fingerprint",
@@ -421,6 +442,7 @@ final class LibraryScan {
         var digest = java.security.MessageDigest.getInstance("SHA-256");
         try (var paths = Files.walk(folder)) {
             for (Path path : paths.sorted().toList()) {
+                BackgroundWork.checkpoint();
                 var attrs = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
                 String value = path + "\0" + attrs.size() + "\0" + attrs.lastModifiedTime() + "\0";
                 digest.update(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
@@ -440,6 +462,6 @@ final class LibraryScan {
     }
 
     void stop() {
-        if (worker != null) worker.interrupt();
+        BackgroundWork.stop(worker);
     }
 }
