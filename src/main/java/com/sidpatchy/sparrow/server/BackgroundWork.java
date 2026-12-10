@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 /** Cooperative priority for library maintenance. Interactive requests never wait for this gate. */
 final class BackgroundWork {
@@ -31,9 +32,10 @@ final class BackgroundWork {
         notifyAll();
     }
 
-    private synchronized void awaitQuiet() throws InterruptedException {
+    private synchronized void awaitQuiet(BooleanSupplier requested) throws InterruptedException {
         while (true) {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            if (requested.getAsBoolean()) return;
             long remaining = quietAfter - System.nanoTime();
             if (interactive > 0) wait();
             else if (remaining > 0) TimeUnit.NANOSECONDS.timedWait(this, remaining);
@@ -50,8 +52,12 @@ final class BackgroundWork {
     }
 
     static void checkpoint() throws InterruptedException {
+        checkpoint(() -> false);
+    }
+
+    static void checkpoint(BooleanSupplier requested) throws InterruptedException {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-        if (CURRENT.isBound()) CURRENT.get().awaitQuiet();
+        if (CURRENT.isBound()) CURRENT.get().awaitQuiet(requested);
     }
 
     static void stop(Thread task) {

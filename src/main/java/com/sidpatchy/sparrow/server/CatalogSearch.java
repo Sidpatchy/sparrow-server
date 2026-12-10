@@ -11,15 +11,26 @@ import java.io.IOException;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.*;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.Semaphore;
+import java.util.function.BooleanSupplier;
 
 /** Disposable Lucene index of one committed SQL catalog revision, shared between requests. */
 final class CatalogSearch implements AutoCloseable {
     private final StandardAnalyzer analyzer = new StandardAnalyzer();
-    private ByteBuffersDirectory directory;
-    private DirectoryReader reader;
-    private volatile long revision = -1;
+    private final Map<Long, Snapshot> snapshots = new HashMap<>();
+    // During a scan, searches can see several different committed revisions.
+    // Bound foreground builders separately so a paused warmer cannot block them.
+    private final Semaphore foregroundBuild = new Semaphore(1, true);
+    private long latest = -1;
+    private final BackgroundWork priority;
     private volatile boolean closing;
     private Thread warmer;
+
+    CatalogSearch(Database database) {
+        priority = database.background;
+    }
 
     void start(Database database) {
         warmer = Thread.startVirtualThread(() -> database.background.run(() -> {
@@ -27,18 +38,7 @@ final class CatalogSearch implements AutoCloseable {
                 try {
                     BackgroundWork.checkpoint();
                     database.read(db -> {
-                        long current = revision(db);
-                        if (current != revision) {
-                            try {
-                                var next = build(db);
-                                synchronized (this) {
-                                    if (revision < current) install(next, current);
-                                    else next.close();
-                                }
-                            } catch (IOException e) {
-                                throw new SQLException("Cannot prepare search index", e);
-                            }
-                        }
+                        warm(db);
                         return null;
                     });
                     if (!closing) Thread.sleep(5000);
@@ -63,6 +63,12 @@ final class CatalogSearch implements AutoCloseable {
 
     record Page(int offset, int count) {}
 
+    void warm(Connection db) throws SQLException {
+        try (var lease = acquire(db, revision(db), false)) {
+            lease.reader();
+        }
+    }
+
     Map<String, ?> search(Connection db, String text, Map<String, Page> pages)
             throws SQLException {
         if ((text.isBlank() || text.equals("\"\""))
@@ -76,11 +82,10 @@ final class CatalogSearch implements AutoCloseable {
         return indexedSearch(db, text, pages);
     }
 
-    private synchronized Map<String, ?> indexedSearch(Connection db, String text, Map<String, Page> pages)
+    private Map<String, ?> indexedSearch(Connection db, String text, Map<String, Page> pages)
             throws SQLException {
-        try {
-            long current = revision(db);
-            if (revision != current) install(build(db), current);
+        try (var lease = acquire(db, revision(db), true)) {
+            var reader = lease.reader();
             var terms = new BooleanQuery.Builder();
             int count = 0;
             try (var stream = analyzer.tokenStream("text", text)) {
@@ -150,12 +155,13 @@ final class CatalogSearch implements AutoCloseable {
         }
     }
 
-    private Index build(Connection db) throws SQLException, IOException {
+    private Index build(Connection db, BooleanSupplier requested) throws SQLException, IOException {
         var next = new ByteBuffersDirectory();
         try {
+            var names = ArtistNames.names(db);
             try (var writer = new IndexWriter(next, new IndexWriterConfig(analyzer))) {
                 add(
-                        db,
+                        db, names, requested,
                         writer,
                         "artist",
                         """
@@ -166,7 +172,7 @@ final class CatalogSearch implements AutoCloseable {
                          ORDER BY i.primary_id,i.id
                         """);
                 add(
-                        db,
+                        db, names, requested,
                         writer,
                         "album",
                         """
@@ -177,7 +183,7 @@ final class CatalogSearch implements AutoCloseable {
                          JOIN catalog_artist a ON a.id=g.artist_id WHERE EXISTS(SELECT 1 FROM track t WHERE t.edition_id=e.id AND t.available=1) ORDER BY e.id
                         """);
                 add(
-                        db,
+                        db, names, requested,
                         writer,
                         "song",
                         """
@@ -194,21 +200,9 @@ final class CatalogSearch implements AutoCloseable {
         }
     }
 
-    private void install(Index next, long current) throws IOException {
-        try {
-            closeIndex();
-        } catch (IOException e) {
-            next.close();
-            throw e;
-        }
-        directory = next.directory();
-        reader = next.reader();
-        revision = current;
-    }
-
-    private void add(Connection db, IndexWriter writer, String kind, String sql)
+    private void add(Connection db, ArtistNames.Names names, BooleanSupplier requested,
+                     IndexWriter writer, String kind, String sql)
             throws SQLException, IOException {
-        var names = ArtistNames.names(db);
         try (var statement = db.createStatement()) {
             statement.setFetchSize(500);
             try (var rows = statement.executeQuery(sql)) {
@@ -218,7 +212,7 @@ final class CatalogSearch implements AutoCloseable {
                 while (rows.next()) {
                     if (count++ % 256 == 0) {
                         try {
-                            BackgroundWork.checkpoint();
+                            BackgroundWork.checkpoint(requested);
                         } catch (InterruptedException e) {
                             Thread.currentThread().interrupt();
                             throw new SQLException("Search indexing interrupted", e);
@@ -245,9 +239,85 @@ final class CatalogSearch implements AutoCloseable {
         }
     }
 
-    private void closeIndex() throws IOException {
-        if (reader != null) reader.close();
-        if (directory != null) directory.close();
+    // The creator builds on its own SQL snapshot. Peers at that revision share the work;
+    // older readers keep their matching index even after a catalog edit commits.
+    private final class Snapshot implements AutoCloseable {
+        final FutureTask<Index> task;
+        final long revision;
+        int users;
+        volatile boolean requested;
+
+        Snapshot(Connection db, long revision, boolean interactive) {
+            this.revision = revision;
+            task = new FutureTask<>(() -> {
+                if (!interactive) return build(db, () -> requested);
+                foregroundBuild.acquire();
+                try {
+                    return build(db, () -> true);
+                } finally {
+                    foregroundBuild.release();
+                }
+            });
+        }
+
+        DirectoryReader reader() throws SQLException {
+            try {
+                return task.get().reader();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new SQLException("Search interrupted", e);
+            } catch (ExecutionException e) {
+                throw new SQLException("Cannot prepare search index", e.getCause());
+            }
+        }
+
+        @Override public void close() {
+            synchronized (CatalogSearch.this) {
+                users--;
+                discardIfUnused(this);
+            }
+        }
+    }
+
+    private Snapshot acquire(Connection db, long revision, boolean interactive) throws SQLException {
+        Snapshot index;
+        boolean create;
+        synchronized (this) {
+            if (closing) throw new SQLException("Search is stopping");
+            index = snapshots.get(revision);
+            create = index == null;
+            if (create) {
+                index = new Snapshot(db, revision, interactive);
+                snapshots.put(revision, index);
+                if (revision > latest) {
+                    var old = snapshots.get(latest);
+                    latest = revision;
+                    if (old != null) discardIfUnused(old);
+                }
+            }
+            index.users++;
+            if (interactive && !index.requested && !index.task.isDone()) {
+                index.requested = true;
+                // A warmer may be waiting for this very request to finish.
+                if (!create) priority.touch();
+            }
+        }
+        if (create) index.task.run();
+        return index;
+    }
+
+    private void discardIfUnused(Snapshot index) {
+        if (index.users != 0) return;
+        if (index.task.state() == FutureTask.State.SUCCESS) {
+            if (latest == index.revision && !closing) return;
+            try {
+                index.task.resultNow().close();
+            } catch (IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        }
+        snapshots.remove(index.revision);
+        if (closing && snapshots.isEmpty()) analyzer.close();
     }
 
     @Override
@@ -255,12 +325,8 @@ final class CatalogSearch implements AutoCloseable {
         closing = true; // Index or JDBC cleanup may consume the shutdown interrupt.
         BackgroundWork.stop(warmer);
         synchronized (this) {
-        try {
-            closeIndex();
-            analyzer.close();
-        } catch (IOException e) {
-            throw new java.io.UncheckedIOException(e);
-        }
+            if (snapshots.isEmpty()) analyzer.close();
+            else for (var index : List.copyOf(snapshots.values())) discardIfUnused(index);
         }
     }
 }

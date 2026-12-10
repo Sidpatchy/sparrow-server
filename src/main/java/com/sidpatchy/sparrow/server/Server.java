@@ -25,7 +25,7 @@ final class Server {
     private final Hls hls;
     private final Jukebox jukebox;
     private final Podcasts podcasts;
-    private final CatalogSearch search = new CatalogSearch();
+    private final CatalogSearch search;
     private final ArtworkVariants artwork = new ArtworkVariants();
     private final PlexAdmin plexAdmin;
 
@@ -35,6 +35,7 @@ final class Server {
 
     Server(Database db, Map<String, String> users, OidcConfig oidc) throws Exception {
         this.db = db;
+        this.search = new CatalogSearch(db);
         this.plexAdmin = new PlexAdmin(db);
         this.accounts = new Accounts(db, users, oidc);
         this.scanner = new LibraryScan(db);
@@ -181,6 +182,7 @@ final class Server {
     }
 
     private void handle(Context ctx) throws Exception {
+        long started = System.nanoTime();
         String method = ctx.pathParam("method").replaceFirst("\\.view$", "");
         String format = param(ctx, "f");
         boolean hlsRequest = method.equals("hls") || method.equals("hls.m3u8");
@@ -759,6 +761,11 @@ final class Server {
             if (hlsRequest) ctx.contentType("text/xml; charset=utf-8");
         } finally {
             if (interactive) db.background.endInteractive();
+            long elapsed = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+            if (elapsed >= 2000 && method.matches("[A-Za-z0-9.]{1,64}"))
+                LoggerFactory.getLogger(Server.class).warn(
+                        "Slow REST handler: {} took {} ms to prepare response (scan active: {})",
+                        method, elapsed, scanner.isScanning());
         }
     }
 
