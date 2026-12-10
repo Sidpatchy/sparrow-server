@@ -774,10 +774,10 @@ final class Server {
                     case "byYear" -> "year";
                     case "byGenre" -> "lower(name)";
                     case "starred" ->
-                            "(SELECT starred FROM annotation WHERE listener=? AND"
+                            "(SELECT coalesce(starred,'1970-01-01T00:00:00Z') FROM annotation WHERE listener=? AND"
                                     + " item_id=albums.id) DESC";
                     case "highest" ->
-                            "(SELECT rating FROM annotation WHERE listener=? AND item_id=albums.id)"
+                            "(SELECT " + Annotations.LOCAL_RATING + " FROM annotation WHERE listener=? AND item_id=albums.id)"
                                     + " DESC";
                     case "frequent" ->
                             "(SELECT count(*) FROM edition_play WHERE listener=? AND"
@@ -799,7 +799,7 @@ final class Server {
         if (type.equals("starred") || type.equals("highest")) {
             filter =
                     " AND id IN(SELECT item_id FROM annotation WHERE listener=? AND "
-                            + (type.equals("starred") ? "starred IS NOT NULL" : "rating>0")
+                            + Annotations.LOCAL_RATING + (type.equals("starred") ? ">=4" : ">0")
                             + ")";
             args.add(user);
             args.add(user);

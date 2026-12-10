@@ -529,6 +529,40 @@ class EditionPlaybackTest {
         assertEquals(0, api("bob", "getStarred2", "").at("/starred2/song").size());
         api("alice", "unstar", "id=" + a);
         assertEquals(0, api("alice", "getStarred", "").at("/starred/song").size());
+        db.write(c -> {
+            Database.update(c, "INSERT INTO plex_link VALUES('plex-rating-test','liked',?)", b);
+            Database.update(c, """
+                    INSERT INTO plex_setting(source,source_id,listener,guid,rating,raw_data,item_type)
+                    VALUES('plex-rating-test',1,'alice','liked',8,'{}',10)
+                    """);
+            return null;
+        });
+        assertEquals(4, api("alice", "getSong", "id=" + b).at("/song/userRating").asInt());
+        assertTrue(api("alice", "getSong", "id=" + b).at("/song").has("starred"));
+        assertEquals(b, api("alice", "getStarred2", "").at("/starred2/song/0/id").asText());
+        assertEquals(0, api("bob", "getStarred2", "").at("/starred2/song").size());
+        assertEquals(1, api("alice", "getAlbumList2", "type=starred").at("/albumList2/album").size());
+        api("alice", "star", "id=" + b);
+        assertEquals(4, api("alice", "getSong", "id=" + b).at("/song/userRating").asInt());
+        api("alice", "setRating", "id=" + b + "&rating=1");
+        assertFalse(api("alice", "getSong", "id=" + b).at("/song").has("starred"));
+        assertEquals(0, api("alice", "getStarred2", "").at("/starred2/song").size());
+        api("alice", "star", "id=" + b);
+        assertEquals(5, api("alice", "getSong", "id=" + b).at("/song/userRating").asInt());
+        api("alice", "unstar", "id=" + b);
+        assertFalse(api("alice", "getSong", "id=" + b).at("/song").has("userRating"));
+        assertFalse(api("alice", "getSong", "id=" + b).at("/song").has("starred"));
+        assertEquals(0, api("alice", "getStarred2", "").at("/starred2/song").size());
+        db.write(c -> {
+            Database.update(c, "UPDATE plex_setting SET rating=10 WHERE source='plex-rating-test'");
+            Database.update(c, "UPDATE annotation SET rating=NULL,starred='2024-01-01T00:00:00Z'"
+                    + " WHERE listener='alice' AND item_id=?", a);
+            return null;
+        });
+        assertFalse(api("alice", "getSong", "id=" + b).at("/song").has("userRating"));
+        assertEquals(5, api("alice", "getSong", "id=" + a).at("/song/userRating").asInt());
+        api("alice", "setRating", "id=" + a + "&rating=3");
+        assertEquals(0, api("alice", "getStarred2", "").at("/starred2/song").size());
 
         String list =
                 api(

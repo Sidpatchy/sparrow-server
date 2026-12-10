@@ -418,10 +418,13 @@ Authenticated calls use `u`, `s`, and `t` (hex MD5 of password + salt), `u` and
   envelope, and known sample rate and bit depth.
 - `createPlaylist`, `updatePlaylist`, `deletePlaylist`, `getPlaylists`, and
   `getPlaylist` support writable private/public playlists. `star`, `unstar`,
-  `getStarred`, `getStarred2`, and `setRating` provide per-listener annotations.
-  `getSong` includes
-  listener-specific play counts and scales linked Plex ratings to Subsonic's
-  five-point scale. `getSparrowPlexArchive?type=history|settings|playlists|entries`
+  `getStarred`, `getStarred2`, and `setRating` share one per-listener rating:
+  four and five stars are favourites, including linked Plex ratings. `star`
+  sets five stars if the item is not already a favourite, and `unstar` clears
+  a favourite's rating. Legacy standalone stars count as five stars when no
+  explicit rating exists. `getSong` includes listener-specific play counts and
+  scales linked Plex ratings to Subsonic's five-point scale.
+  `getSparrowPlexArchive?type=history|settings|playlists|entries`
   exposes the original per-user records with `size` and `offset`.
 - **`sonicSimilarity` v1:** `getSonicSimilarTracks` and `findSonicPath` use local
   frequency-band energy and loudness measurements produced during import.
