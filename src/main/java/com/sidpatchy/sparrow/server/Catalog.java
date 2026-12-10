@@ -17,7 +17,7 @@ final class Catalog {
             """;
     private static final String EDITIONS =
             """
-            SELECT * FROM (SELECT e.id,g.title AS name,a.name AS artist,a.id AS "artistId",e.label AS version,e.created,
+            SELECT albums.* FROM (SELECT e.id,g.title AS name,a.name AS artist,a.id AS "artistId",e.label AS version,e.created,
                    coalesce(g.display_year,g.original_year,e.edition_year) AS year,
                    g.original_year AS "originalReleaseDate",e.edition_year AS "releaseDate",e.release_mbid AS "musicBrainzId",
                     e.group_id,art.cover_id AS "coverArt",coalesce(t.n,0) AS "songCount",coalesce(t.duration,0) AS duration,

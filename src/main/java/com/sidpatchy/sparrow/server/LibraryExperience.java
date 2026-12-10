@@ -35,7 +35,12 @@ final class LibraryExperience {
                         FROM track t JOIN edition e ON e.id=t.edition_id
                          JOIN catalog_group g ON g.id=e.group_id WHERE t.available=1
                         """);
-        counts.put("playlists", Playlists.list(c, user, null).size());
+        counts.put("playlists", one(c, """
+                SELECT (SELECT count(*) FROM playlist WHERE deleted=0 AND (listener=? OR shared=1))
+                     + (SELECT count(*) FROM plex_playlist p WHERE listener=?
+                        AND NOT EXISTS(SELECT 1 FROM playlist local WHERE local.id=p.id)) AS n
+                """, user, user).get("n"));
+        counts.put("favourites", Annotations.favouriteTrackCount(c, user));
         return Map.of("libraryOverview", counts);
     }
 

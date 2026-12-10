@@ -164,6 +164,14 @@ class SonicIntegrationTest {
             var seeded = ok(server, "startSparrowRadio", true,
                     Map.of("requestId", "seeded", "seedId", seed, "count", "2")).path("sonicRadio");
             seeded.path("entry").forEach(t -> assertNotEquals(seed, t.path("id").asText()));
+            var custom = Map.of("requestId", "artist-radio", "artistSeedId", artist,
+                    "variety", "0", "artistGap", "4", "count", "2");
+            var preview = ok(server, "startSparrowRadio", true, custom).path("sonicRadio");
+            assertEquals(2, preview.path("entry").size());
+            assertEquals(preview, ok(server, "startSparrowRadio", true, custom).path("sonicRadio"));
+            var changed = new HashMap<>(custom);
+            changed.put("artistGap", "2");
+            assertEquals(10, api(server, "alice", "startSparrowRadio", true, changed).at("/error/code").asInt());
             server.stop();
             server = server(db);
             assertEquals(second, ok(server, "continueSparrowRadio", true, continuation).path("sonicRadio"));

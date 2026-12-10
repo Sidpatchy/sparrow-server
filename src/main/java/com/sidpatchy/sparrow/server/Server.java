@@ -239,6 +239,7 @@ final class Server {
                 extensions.add(Map.of("name", "songLyrics", "versions", List.of(1, 2)));
                 if (db.read(EmbeddedSonic::enabled)) {
                     extensions.add(Map.of("name", "sparrowSonicDiscovery", "versions", List.of(1)));
+                    extensions.add(Map.of("name", "sparrowCustomRadio", "versions", List.of(1)));
                     extensions.add(Map.of("name", "sparrowSonicAnalysis", "versions", List.of(1)));
                 }
                 if (accounts.oidc() != null)
@@ -727,8 +728,8 @@ final class Server {
                                 db.read(c -> ListenerLibrary.lifetime(c, user));
                         default -> throw new ApiError(0, "Unsupported endpoint");
                     };
-            Responses.send(ctx, format, result.isEmpty() ? result :
-                    db.read(c -> ArtistNames.decorate(c, Annotations.decorate(c, user, result))));
+            Responses.send(ctx, format, Responses.containsMediaCredits(result)
+                    ? db.read(c -> ArtistNames.decorate(c, Annotations.decorate(c, user, result))) : result);
         } catch (ApiError e) {
             if (method.equals("getTranscodeStream")) {
                 ctx.status(e.code == 40 || e.code == 44 ? 401 : e.code == 50 ? 403 : 400)
@@ -779,15 +780,11 @@ final class Server {
                     case "highest" ->
                             "(SELECT " + Annotations.LOCAL_RATING + " FROM annotation WHERE listener=? AND item_id=albums.id)"
                                     + " DESC";
-                    case "frequent" ->
-                            "(SELECT count(*) FROM edition_play WHERE listener=? AND"
-                                    + " edition_id=albums.id) DESC";
-                    case "recent" ->
-                            "(SELECT max(played_at) FROM edition_play WHERE listener=? AND"
-                                    + " edition_id=albums.id AND played_at IS NOT NULL) DESC";
+                    case "frequent", "recent" -> "history.rank_value DESC";
                     default -> throw new ApiError(0, "Unsupported album list type");
                 };
         String filter = "";
+        String join = "";
         var args = new ArrayList<Object>();
         String type = required(ctx, "type");
         if (type.equals("byGenre")) {
@@ -805,11 +802,11 @@ final class Server {
             args.add(user);
         }
         if (type.equals("frequent") || type.equals("recent")) {
-            filter =
-                    " AND id IN(SELECT edition_id FROM edition_play WHERE listener=?"
-                            + (type.equals("recent") ? " AND played_at IS NOT NULL" : "")
-                            + ")";
-            args.add(user);
+            boolean recent = type.equals("recent");
+            join = " JOIN (SELECT edition_id," + (recent ? "max(played_at)" : "count(*)")
+                    + " AS rank_value FROM edition_play WHERE listener=?"
+                    + (recent ? " AND played_at IS NOT NULL" : "")
+                    + " GROUP BY edition_id) history ON history.edition_id=albums.id ";
             args.add(user);
         }
         if (order.equals("year")) {
@@ -825,7 +822,7 @@ final class Server {
         var albums =
                 Catalog.editions(
                         c,
-                        "WHERE \"songCount\">0"
+                        join + "WHERE \"songCount\">0"
                                 + filter
                                 + " ORDER BY "
                                 + order

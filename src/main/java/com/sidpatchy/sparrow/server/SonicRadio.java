@@ -27,7 +27,14 @@ final class SonicRadio {
                 continuing ? position(ctx, "revision", null) : null,
                 continuing ? null : param(ctx, "seedId"),
                 integer(ctx, "count", 25, 1, 500), observations(param(ctx, "played")));
-        String requestJson = PlexImport.json(request);
+        String artistSeed = continuing ? null : param(ctx, "artistSeedId");
+        int variety = integer(ctx, "variety", 1, 0, 2);
+        int artistGap = integer(ctx, "artistGap", 0, 0, 8);
+        if (artistSeed != null && request.seed() != null)
+            throw new ApiError(10, "Choose a track or an artist seed");
+        String requestJson = artistSeed == null && variety == 1 && artistGap == 0
+                ? PlexImport.json(request)
+                : PlexImport.json(List.of(request, Objects.toString(artistSeed, ""), variety, artistGap));
         var snapshot = db.read(c -> {
             requireEnabled(c, user);
             var previous = previous(c, user, requestId, requestJson);
@@ -43,9 +50,17 @@ final class SonicRadio {
         // Ranking is deliberately outside the SQL write transaction.
         var played = request.played().stream().map(p -> new PlayedTrack(p.id(), p.fraction())).toList();
         var engine = Recommendations.INSTANCE;
+        String seed = request.seed();
+        if (artistSeed != null) {
+            var seeds = snapshot.catalog().stream()
+                    .filter(t -> artistSeed.equals(t.getTrack().getArtistId()) && !Objects.equals(t.getTrack().getRating(), 1))
+                    .toList();
+            if (seeds.isEmpty()) throw new Missing("No available tracks for this artist seed");
+            seed = seeds.get(Random.Default.nextInt(seeds.size())).getTrack().getId();
+        }
         var batch = continuing
                 ? engine.continueRadio(snapshot.catalog(), snapshot.state(), played, request.count(), Random.Default)
-                : engine.startRadio(snapshot.catalog(), request.seed(), played, request.count(), Random.Default);
+                : engine.startTunedRadio(snapshot.catalog(), seed, played, request.count(), variety, artistGap, Random.Default);
         var ids = batch.getTracks().stream().map(t -> t.getTrack().getId()).toList();
         String serialized = Json.Default.encodeToString(RadioState.Companion.serializer(), batch.getState());
         return db.write(c -> {
@@ -146,7 +161,7 @@ final class SonicRadio {
         var annotations = Annotations.listenerState(c, user);
         var result = new ArrayList<AnalyzedTrack>();
         for (var row : rows(c, """
-                SELECT t.id,t.title,t.artist,g.title AS album,e.id AS album_id,
+                SELECT t.id,t.title,t.artist,t.genre,g.title AS album,e.id AS album_id,
                     CASE WHEN lower(t.artist)=lower(a.name) THEN a.id END AS artist_id,
                     t.seconds,t.disc,t.position,t.bytes,t.sha256,t.audio_hash,t.sonic_features,
                     s.version,s.features,s.opening,s.closing,s.duration_seconds
@@ -165,7 +180,7 @@ final class SonicRadio {
                     ((Number) row.get("position")).intValue(), ((Number) row.get("bytes")).longValue(),
                     (String) row.get("sha256"), state.containsKey("starred"), rating);
             result.add(new AnalyzedTrack(track, SonicAnalysisStore.read(row),
-                    row.containsKey("audio_hash") ? AudioKind.ORIGINAL : null));
+                    row.containsKey("audio_hash") ? AudioKind.ORIGINAL : null, (String) row.get("genre")));
         }
         return result;
     }

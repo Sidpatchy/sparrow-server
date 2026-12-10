@@ -65,10 +65,26 @@ final class Annotations {
         return artists.isEmpty() ? id : (String) artists.getFirst().get("primary_id");
     }
 
+    private static List<String> favouriteIds(Map<String, Map<String, Object>> state) {
+        return state.entrySet().stream().filter(e -> e.getValue().containsKey("starred"))
+                .map(Map.Entry::getKey).toList();
+    }
+
+    static int favouriteTrackCount(Connection c, String user) throws SQLException {
+        var ids = favouriteIds(listenerState(c, user));
+        int count = 0;
+        for (int start = 0; start < ids.size(); start += 400) {
+            var batch = ids.subList(start, Math.min(start + 400, ids.size()));
+            var sql = "SELECT count(*) AS n FROM track WHERE available=1 AND id IN ("
+                    + String.join(",", Collections.nCopies(batch.size(), "?")) + ")";
+            count += ((Number) one(c, sql, batch.toArray()).get("n")).intValue();
+        }
+        return count;
+    }
+
     static Map<String, ?> starred(Connection c, String user, boolean legacy) throws SQLException {
         var state = listenerState(c, user);
-        var ids = state.entrySet().stream().filter(e -> e.getValue().containsKey("starred"))
-                .map(Map.Entry::getKey).toList();
+        var ids = favouriteIds(state);
         var artists = new ArrayList<Map<String, Object>>();
         var albums = new ArrayList<Map<String, Object>>();
         var songs = new ArrayList<Map<String, Object>>();

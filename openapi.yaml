@@ -3580,6 +3580,9 @@ paths:
               properties:
                 requestId: {type: string, maxLength: 128}
                 seedId: {type: string}
+                artistSeedId: {type: string, description: 'Artist seed instead of seedId. Requires sparrowCustomRadio.'}
+                variety: {type: integer, minimum: 0, maximum: 2, default: 1, description: 'Close, balanced, or exploratory matching.'}
+                artistGap: {type: integer, minimum: 0, maximum: 8, default: 0, description: 'Avoid repeating an artist within this many tracks when alternatives are available.'}
                 count: {type: integer, minimum: 1, maximum: 500, default: 25}
                 played: {type: string, description: 'JSON array of up to 128 objects with id and optional fraction (0–1), oldest to newest.'}
       responses:
@@ -10724,6 +10727,7 @@ components:
                 tracks: {type: integer, minimum: 0}
                 genres: {type: integer, minimum: 0}
                 playlists: {type: integer, minimum: 0}
+                favourites: {type: integer, minimum: 0}
       - {$ref: '#/components/schemas/Failure'}
       xml: {name: subsonic-response, namespace: 'http://subsonic.org/restapi'}
     GetSparrowRecentPlaysEnvelope:

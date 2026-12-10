@@ -540,11 +540,14 @@ class EditionPlaybackTest {
         assertEquals(4, api("alice", "getSong", "id=" + b).at("/song/userRating").asInt());
         assertTrue(api("alice", "getSong", "id=" + b).at("/song").has("starred"));
         assertEquals(b, api("alice", "getStarred2", "").at("/starred2/song/0/id").asText());
+        assertEquals(1, api("alice", "getSparrowLibraryOverview", "").at("/libraryOverview/favourites").asInt(-1));
+        assertEquals(0, api("bob", "getSparrowLibraryOverview", "").at("/libraryOverview/favourites").asInt(-1));
         assertEquals(0, api("bob", "getStarred2", "").at("/starred2/song").size());
         assertEquals(1, api("alice", "getAlbumList2", "type=starred").at("/albumList2/album").size());
         api("alice", "star", "id=" + b);
         assertEquals(4, api("alice", "getSong", "id=" + b).at("/song/userRating").asInt());
         api("alice", "setRating", "id=" + b + "&rating=1");
+        assertEquals(0, api("alice", "getSparrowLibraryOverview", "").at("/libraryOverview/favourites").asInt(-1));
         assertFalse(api("alice", "getSong", "id=" + b).at("/song").has("starred"));
         assertEquals(0, api("alice", "getStarred2", "").at("/starred2/song").size());
         api("alice", "star", "id=" + b);

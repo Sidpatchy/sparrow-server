@@ -16,6 +16,15 @@ import javax.xml.stream.XMLStreamWriter;
 final class Responses {
     static final ObjectMapper JSON = new ObjectMapper();
 
+    static boolean containsMediaCredits(Object value) {
+        if (value instanceof Map<?, ?> map) {
+            if (map.get("artist") instanceof String || map.get("id") instanceof String
+                    && (map.containsKey("name") || map.containsKey("title"))) return true;
+            return map.values().stream().anyMatch(Responses::containsMediaCredits);
+        }
+        return value instanceof List<?> list && list.stream().anyMatch(Responses::containsMediaCredits);
+    }
+
     static void send(Context context, String format, Map<String, ?> payload) throws Exception {
         var envelope = new LinkedHashMap<String, Object>();
         envelope.put("status", payload.containsKey("error") ? "failed" : "ok");
