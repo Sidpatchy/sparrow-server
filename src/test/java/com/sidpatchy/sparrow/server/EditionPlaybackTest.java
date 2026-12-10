@@ -199,6 +199,12 @@ class EditionPlaybackTest {
         assertEquals(view.get("album"),
                 api("alice", "getSparrowAlbumGroups", "artistId=" + artist + "&includeTracks=true")
                         .at("/albumGroups/group/0/album"));
+        var compactAlbum = view.get("album").deepCopy();
+        for (var song : compactAlbum.get("song"))
+            ((com.fasterxml.jackson.databind.node.ObjectNode) song).remove("sparrowWaveform");
+        assertEquals(compactAlbum, api("alice", "getSparrowAlbumGroups",
+                "artistId=" + artist + "&includeTracks=true&includeWaveforms=false")
+                .at("/albumGroups/group/0/album"));
         assertEquals(defaultEdition,
                 api("bob", "getSparrowAlbumGroups", "artistId=" + artist + "&includeAlbums=true")
                         .at("/albumGroups/group/0/album/id").asText());

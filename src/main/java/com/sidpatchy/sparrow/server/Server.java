@@ -687,7 +687,8 @@ final class Server {
                                                                 required(ctx, "artistId"),
                                                                 user,
                                                                 flag(ctx, "includeAlbums", false),
-                                                                flag(ctx, "includeTracks", false)))));
+                                                                flag(ctx, "includeTracks", false),
+                                                                flag(ctx, "includeWaveforms", true)))));
                         case "getSparrowAlbumGroup" ->
                                 db.read(c ->
                                         Map.of(

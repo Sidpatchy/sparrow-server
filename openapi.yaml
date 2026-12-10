@@ -889,6 +889,10 @@ paths:
         in: query
         schema: {type: boolean, default: false}
         description: With sparrowAlbumGroupTracks v1, include resolved albums and their ordered tracks.
+      - name: includeWaveforms
+        in: query
+        schema: {type: boolean, default: true}
+        description: Include precomputed waveform samples with tracks. Set false for compact queue assembly.
       - {$ref: '#/components/parameters/Callback'}
       responses:
         '200': {$ref: '#/components/responses/GetSparrowAlbumGroups'}
@@ -916,6 +920,7 @@ paths:
                   artistId: {type: string}
                   includeAlbums: {type: boolean, default: false}
                   includeTracks: {type: boolean, default: false}
+                  includeWaveforms: {type: boolean, default: true}
       responses:
         '200': {$ref: '#/components/responses/GetSparrowAlbumGroups'}
         '500': {description: Unexpected internal failure (may be a non-Subsonic HTTP response).}

@@ -29,17 +29,22 @@ final class Catalog {
             LEFT JOIN (SELECT edition_id,count(*) AS n,sum(seconds) AS duration FROM track WHERE available=1
                        GROUP BY edition_id) t ON t.edition_id=e.id) albums
             """.formatted(ARTIST_COVER);
-    private static final String SONGS =
+    private static final String SONG_FIELDS =
             """
             SELECT t.id,t.title,t.artist,t.seconds AS duration,t.disc AS "discNumber",t.position AS track,
                    t.bytes AS size,t.suffix,t.genre,e.id AS "albumId",e.id AS parent,g.title AS album,art.cover_id AS "coverArt",
                     CASE WHEN lower(t.artist)=lower((SELECT a.name FROM catalog_artist a WHERE a.id=g.artist_id))
                        THEN g.artist_id END AS "artistId",t.recording_mbid AS "musicBrainzId",
                     coalesce(g.display_year,g.original_year,e.edition_year) AS year,
-                    t.sampling_rate AS "samplingRate",t.bit_depth AS "bitDepth",t.bit_rate AS "bitRate",
-                    w.samples AS "sparrowWaveform"
+                     t.sampling_rate AS "samplingRate",t.bit_depth AS "bitDepth",t.bit_rate AS "bitRate"
+             """;
+    private static final String SONG_FROM =
+            """
              FROM catalog_track t JOIN catalog_edition e ON t.edition_id=e.id JOIN catalog_group g ON e.group_id=g.id
               LEFT JOIN catalog_edition_art art ON art.edition_id=e.id
+             """;
+    private static final String SONGS = SONG_FIELDS + ", w.samples AS \"sparrowWaveform\"\n" + SONG_FROM +
+            """
               LEFT JOIN track raw_wave ON raw_wave.id=t.id
               LEFT JOIN track_waveform w ON w.audio_hash=raw_wave.audio_hash AND w.version=1
             """;
@@ -137,7 +142,12 @@ final class Catalog {
 
     static List<Map<String, Object>> songs(Connection db, String clause, Object... args)
             throws SQLException {
-        var tracks = rows(db, SONGS + clause, args);
+        return songs(db, true, clause, args);
+    }
+
+    static List<Map<String, Object>> songs(Connection db, boolean includeWaveforms, String clause, Object... args)
+            throws SQLException {
+        var tracks = rows(db, (includeWaveforms ? SONGS : SONG_FIELDS + SONG_FROM) + clause, args);
         for (var track : tracks) {
             track.put("isDir", false);
             track.put("type", "music");
@@ -164,7 +174,8 @@ final class Catalog {
     }
 
     static List<Map<String, Object>> albumGroups(
-            Connection db, String artistId, String user, boolean includeAlbums, boolean includeTracks) throws SQLException {
+            Connection db, String artistId, String user, boolean includeAlbums, boolean includeTracks,
+            boolean includeWaveforms) throws SQLException {
         var groups = rows(db, """
                 SELECT id,title AS name FROM catalog_group WHERE
                 artist_id=(SELECT primary_id FROM artist_identity WHERE id=?) ORDER BY title,id
@@ -200,7 +211,7 @@ final class Catalog {
                 var batch = ids.subList(start, Math.min(start + 400, ids.size()));
                 String placeholders = String.join(",", Collections.nCopies(batch.size(), "?"));
                 var byEdition = new HashMap<Object, List<Map<String, Object>>>();
-                for (var track : songs(db, "WHERE e.id IN (" + placeholders + ") AND t.available=1"
+                for (var track : songs(db, includeWaveforms, "WHERE e.id IN (" + placeholders + ") AND t.available=1"
                         + " ORDER BY e.id,t.disc,t.position,t.path", batch.toArray()))
                     byEdition.computeIfAbsent(track.get("albumId"), ignored -> new ArrayList<>()).add(track);
                 for (String id : batch) albums.get(id).put("song", byEdition.getOrDefault(id, List.of()));
