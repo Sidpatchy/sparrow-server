@@ -42,6 +42,7 @@ final class Database {
             var v11 = script("schema-v11.sql");
             var v12 = script("schema-v12.sql");
             var v13 = script("schema-v13.sql");
+            var v14 = script("schema-v14.sql");
             write(connection -> {
                 int version = (int) one(connection, "PRAGMA user_version").get("user_version");
                 if (version == 0) {
@@ -136,6 +137,13 @@ final class Database {
                         migration.executeUpdate("PRAGMA user_version=13");
                     }
                 }
+                if (version < 14) {
+                    try (var migration = connection.createStatement()) {
+                        migration.executeUpdate(v14);
+                        migration.executeUpdate("UPDATE sonic_station SET anchor_id=json_extract(state,'$.anchor.track.id')");
+                        migration.executeUpdate("PRAGMA user_version=14");
+                    }
+                }
                 return null;
             });
         }
@@ -164,6 +172,7 @@ final class Database {
         var v11 = script("schema-v11.sql");
         var v12 = script("schema-v12.sql");
         var v13 = script("schema-v13.sql");
+        var v14 = script("schema-v14.sql");
         write(c -> {
             try (var s = c.createStatement()) {
                 if (rows(
@@ -237,7 +246,13 @@ final class Database {
                 if (version == 12) {
                     s.executeUpdate(v13);
                     s.executeUpdate("UPDATE sparrow_schema SET version=13");
-                } else if (version != 13) throw new SQLException("Unsupported PostgreSQL schema");
+                    version = 13;
+                }
+                if (version == 13) {
+                    s.executeUpdate(v14);
+                    s.executeUpdate("UPDATE sonic_station SET anchor_id=state::json->'anchor'->'track'->>'id'");
+                    s.executeUpdate("UPDATE sparrow_schema SET version=14");
+                } else if (version != 14) throw new SQLException("Unsupported PostgreSQL schema");
             }
             return null;
         });
@@ -389,6 +404,9 @@ final class Database {
                                     "sonic_job",
                                     "sonic_station",
                                     "sonic_radio_batch",
+                                    "taste_reset",
+                                    "taste_reset_retry",
+                                    "taste_event",
                                     "preference",
                                     "listen",
                                     "plex_account",
@@ -471,7 +489,7 @@ final class Database {
 
     private static void checkFormat(Connection connection) throws SQLException {
         if (!one(connection, "PRAGMA application_id").get("application_id").equals(APPLICATION_ID)
-                || !List.of(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13)
+                || !List.of(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14)
                         .contains(one(connection, "PRAGMA user_version").get("user_version"))) {
             throw new SQLException("Not a supported Sparrow database");
         }

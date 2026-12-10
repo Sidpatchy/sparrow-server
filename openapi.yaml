@@ -3564,6 +3564,51 @@ paths:
       - {name: id, in: query, required: true, schema: {type: string}}
       responses:
         '200': {$ref: '#/components/responses/SparrowSonicAnalysis'}
+  /rest/reportSparrowListeningEvents:
+    post:
+      tags: [Listening]
+      operationId: reportSparrowListeningEvents
+      summary: Report actual track playback for the authenticated listener (sparrowTasteProfile v1).
+      description: Requires stream access. Reuse the same eventId and timestamp on retry. Duplicate events, zero playback, unknown tracks, missing or foreign stations, and events at or before the listener's reset time are ignored. Malformed batches are rejected atomically.
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [events]
+              properties:
+                events:
+                  type: string
+                  description: JSON-encoded array of actual listening events, including non-radio playback.
+                  contentMediaType: application/json
+                  contentSchema:
+                    type: array
+                    minItems: 1
+                    maxItems: 128
+                    items: {$ref: '#/components/schemas/SparrowListeningEvent'}
+      responses:
+        '200': {$ref: '#/components/responses/Ping'}
+  /rest/getSparrowTasteProfile:
+    get:
+      tags: [Listening]
+      operationId: getSparrowTasteProfile
+      summary: Read the authenticated listener's reported playback totals since their last reset.
+      parameters:
+        - name: includeVisualization
+          in: query
+          description: Include a bounded breakdown of the positive listening evidence used by radio. Earlier v1 servers omit visualization.
+          schema: {type: boolean, default: false}
+      responses:
+        '200': {$ref: '#/components/responses/SparrowTasteProfile'}
+  /rest/resetSparrowTasteProfile:
+    post:
+      tags: [Listening]
+      operationId: resetSparrowTasteProfile
+      summary: Clear the authenticated listener's learned playback evidence and return zero totals.
+      description: Earlier scrobbles and late reports cannot repopulate this profile. Existing listening history, explicit ratings and station revisions are preserved.
+      responses:
+        '200': {$ref: '#/components/responses/SparrowTasteProfile'}
   /rest/startSparrowRadio:
     post:
       tags: [Music]
@@ -8025,6 +8070,57 @@ components:
                           closing: {type: array, items: {type: number}}
                           durationSeconds: {type: number}
                           waveform: {type: string, description: Base64 608 unsigned quantized samples (96 peaks then 512 loudness values).}
+    SparrowTasteProfile:
+      description: Counts of accepted playback events since the last reset; historical scrobbles and explicit ratings do not increment these counters.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [subsonic-response]
+            properties:
+              subsonic-response:
+                oneOf:
+                - {$ref: '#/components/schemas/Failure'}
+                - allOf:
+                  - {$ref: '#/components/schemas/Success'}
+                  - type: object
+                    required: [tasteProfile]
+                    properties:
+                      tasteProfile:
+                        type: object
+                        required: [events, tracks, sessions, listenedMs, radioMs]
+                        properties:
+                          events: {type: integer, format: int64, minimum: 0}
+                          tracks: {type: integer, format: int64, minimum: 0}
+                          sessions: {type: integer, format: int64, minimum: 0}
+                          listenedMs: {type: integer, format: int64, minimum: 0}
+                          radioMs: {type: integer, format: int64, minimum: 0}
+                          visualization:
+                            type: object
+                            required: [tracks, genres]
+                            properties:
+                              tracks:
+                                type: array
+                                maxItems: 6
+                                description: Available recordings with the strongest positive direct evidence in the ranking window, ordered by evidence times confidence.
+                                items:
+                                  type: object
+                                  required: [id, title, artist, strength]
+                                  properties:
+                                    id: {type: string}
+                                    title: {type: string}
+                                    artist: {type: string}
+                                    strength: {type: number, minimum: 0, maximum: 1}
+                              genres:
+                                type: array
+                                maxItems: 6
+                                description: Leading genres by share of positive direct evidence among all available tagged recordings. Displayed shares can total less than one.
+                                items:
+                                  type: object
+                                  required: [name, share]
+                                  properties:
+                                    name: {type: string}
+                                    share: {type: number, minimum: 0, maximum: 1}
     SparrowSonicRadio:
       description: Ordered radio batch; repeated request IDs return the same still-available entries.
       content:
@@ -8596,6 +8692,19 @@ components:
         application/javascript:
           schema: {type: string, description: JSONP callback wrapper.}
   schemas:
+    SparrowListeningEvent:
+      type: object
+      required: [eventId, trackId, listenedMs, durationMs, occurredAt, action, source, sessionId]
+      properties:
+        eventId: {type: string, minLength: 1, maxLength: 128, description: Stable per listener and playback event.}
+        trackId: {type: string, minLength: 1, maxLength: 128}
+        listenedMs: {type: integer, format: int64, minimum: 0, description: Actual heard time; stored value is capped at 24 hours.}
+        durationMs: {type: integer, format: int64, minimum: 0, description: Track duration; zero if unknown. Stored value is capped at 24 hours.}
+        occurredAt: {type: integer, format: int64, minimum: 0, description: Unix milliseconds when listening ended. Fast clocks up to five minutes ahead use receipt time; events further ahead are ignored individually.}
+        action: {type: string, enum: [complete, skip, stop]}
+        source: {type: string, enum: [manual, queue, radio, shuffle, replay]}
+        sessionId: {type: string, minLength: 1, maxLength: 128, description: Keep stable during a listening session.}
+        stationId: {type: string, minLength: 1, maxLength: 128, description: Owned Sparrow radio station when known.}
     Error:
       type: object
       required: [code, message]

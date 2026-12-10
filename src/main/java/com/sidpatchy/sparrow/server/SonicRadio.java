@@ -16,7 +16,8 @@ import static com.sidpatchy.sparrow.server.Server.*;
 final class SonicRadio {
     private record Observation(String id, double fraction) {}
     private record Request(String stationId, Long revision, String seed, int count, List<Observation> played) {}
-    private record Snapshot(RadioState state, List<AnalyzedTrack> catalog, Map<String, ?> previous) {}
+    private record Snapshot(RadioState state, List<AnalyzedTrack> catalog, List<TrackTaste> evidence,
+                            Map<String, ?> previous) {}
 
     static Map<String, ?> handle(Database db, String user, Context ctx, boolean continuing) throws SQLException {
         MetadataEditor.requirePost(ctx);
@@ -38,9 +39,9 @@ final class SonicRadio {
         var snapshot = db.read(c -> {
             requireEnabled(c, user);
             var previous = previous(c, user, requestId, requestJson);
-            if (previous != null) return new Snapshot(null, List.of(), previous);
+            if (previous != null) return new Snapshot(null, List.of(), List.of(), previous);
             RadioState state = continuing ? state(station(c, user, request)) : null;
-            return new Snapshot(state, catalog(c, user), null);
+            return new Snapshot(state, catalog(c, user), TasteProfile.evidence(c, user, System.currentTimeMillis()), null);
         });
         if (snapshot.previous() != null) return snapshot.previous();
         if (!continuing && request.seed() != null && snapshot.catalog().stream()
@@ -58,10 +59,13 @@ final class SonicRadio {
             if (seeds.isEmpty()) throw new Missing("No available tracks for this artist seed");
             seed = seeds.get(Random.Default.nextInt(seeds.size())).getTrack().getId();
         }
+        var taste = TasteLearning.INSTANCE.scores(snapshot.catalog(), snapshot.evidence());
         var batch = continuing
-                ? engine.continueRadio(snapshot.catalog(), snapshot.state(), played, request.count(), Random.Default)
-                : engine.startTunedRadio(snapshot.catalog(), seed, played, request.count(), variety, artistGap, Random.Default);
+                ? engine.continuePersonalRadio(snapshot.catalog(), snapshot.state(), played, request.count(), taste, Random.Default)
+                : engine.startPersonalRadio(snapshot.catalog(), seed, played, request.count(), variety, artistGap, taste, Random.Default);
         var ids = batch.getTracks().stream().map(t -> t.getTrack().getId()).toList();
+        var anchor = batch.getState().getAnchor();
+        String anchorId = anchor == null ? null : anchor.getTrack().getId();
         String serialized = Json.Default.encodeToString(RadioState.Companion.serializer(), batch.getState());
         return db.write(c -> {
             requireEnabled(c, user);
@@ -74,12 +78,12 @@ final class SonicRadio {
                 station(c, user, request);
                 revision = request.revision() + 1;
                 update(c, """
-                        UPDATE sonic_station SET revision=?,state=?,updated=? WHERE id=? AND listener=?
-                        """, revision, serialized, now, id, user);
+                        UPDATE sonic_station SET revision=?,state=?,updated=?,anchor_id=? WHERE id=? AND listener=?
+                        """, revision, serialized, now, anchorId, id, user);
             } else {
                 id = UUID.randomUUID().toString();
-                update(c, "INSERT INTO sonic_station(id,listener,revision,state,updated) VALUES(?,?,?,?,?)",
-                        id, user, revision, serialized, now);
+                update(c, "INSERT INTO sonic_station(id,listener,revision,state,updated,anchor_id) VALUES(?,?,?,?,?,?)",
+                        id, user, revision, serialized, now, anchorId);
             }
             update(c, """
                     INSERT INTO sonic_radio_batch(listener,request_id,station_id,revision,request,tracks)

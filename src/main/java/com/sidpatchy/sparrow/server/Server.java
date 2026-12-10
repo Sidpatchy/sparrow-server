@@ -219,6 +219,7 @@ final class Server {
                                 "sonicSimilarity",
                                 "sparrowGuestDJ",
                                 "sparrowSonicManagement",
+                                "sparrowTasteProfile",
                                 "sparrowStatistics",
                                 "sparrowListeningCharts",
                                 "sparrowExperience",
@@ -382,6 +383,13 @@ final class Server {
                         }
                         case "startSparrowRadio", "continueSparrowRadio" ->
                                 SonicRadio.handle(db, user, ctx, method.startsWith("continue"));
+                        case "reportSparrowListeningEvents" -> TasteProfile.report(db, user, ctx);
+                        case "getSparrowTasteProfile" -> db.read(c -> TasteProfile.summary(c, user,
+                                Boolean.parseBoolean(param(ctx, "includeVisualization"))));
+                        case "resetSparrowTasteProfile" -> {
+                            MetadataEditor.requirePost(ctx);
+                            yield db.write(c -> TasteProfile.reset(c, user));
+                        }
                         case "getSparrowSonicAnalysis" -> {
                             accounts.requireRole(user, "stream");
                             yield db.read(c -> SonicAnalysisStore.describe(c, required(ctx, "id")));

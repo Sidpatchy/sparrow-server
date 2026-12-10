@@ -45,6 +45,36 @@ by decoded audio identity. Existing track IDs, waveform caches and listening
 history are retained. When enabled, the player exposes seedless Radio on Home
 and Start Radio in the playing-track menu.
 
+### Personal radio and listening events
+
+Clients can discover `sparrowTasteProfile` v1 independently of the Sonic worker.
+Send actual playback from across the music library, including manually selected,
+queued, shuffled and replayed tracks. `POST /rest/reportSparrowListeningEvents`
+accepts a form field `events` containing a JSON array of 1–128 observations:
+
+```json
+[{"eventId":"phone-812","trackId":"track-id","listenedMs":178000,"durationMs":180000,"occurredAt":1780000000000,"action":"complete","source":"manual","sessionId":"evening-16"}]
+```
+
+Keep the event ID and end timestamp stable on retries, and the session ID stable
+across continuous playback. Include `stationId` only when known. A foreign or
+missing station, unknown track or zero listening time contributes nothing.
+Small clock differences (up to five minutes ahead) use server receipt time;
+larger future timestamps are ignored without blocking the rest of the upload.
+Radio weighs actual listening fractions, early skips, deliberate choices and
+recency. Staying with a station provides a bounded signal for its original
+anchor and the sound of the tracks heard; returning across distinct sessions
+strengthens that signal. Generating a batch does not record a listen. Recent
+dated scrobbles (including mapped Plex plays) supply weaker evidence where no
+corresponding playback report exists. Ratings retain their independent role.
+
+`getSparrowTasteProfile` returns only the signed-in listener’s reported totals
+(`events`, distinct `tracks` and `sessions`, `listenedMs`, `radioMs`). Radio time
+includes deliberate replays reported with an owned station ID.
+`POST /rest/resetSparrowTasteProfile` clears those events and excludes earlier
+plays and late retries from learning. It preserves ratings, history and station
+revisions. The event data and reset cutoff are included in database backups.
+
 For graphical first-time setup, start a fresh server without `SPARROW_USERS` or
 OIDC configuration. Sparrow prints a one-time setup code in the server console.
 Open the web player or connect to the server from the Linux player, enter the

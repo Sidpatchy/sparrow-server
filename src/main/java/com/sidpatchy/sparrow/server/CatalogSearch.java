@@ -18,11 +18,12 @@ final class CatalogSearch implements AutoCloseable {
     private ByteBuffersDirectory directory;
     private DirectoryReader reader;
     private volatile long revision = -1;
+    private volatile boolean closing;
     private Thread warmer;
 
     void start(Database database) {
         warmer = Thread.startVirtualThread(() -> database.background.run(() -> {
-            while (!Thread.currentThread().isInterrupted()) {
+            while (!closing && !Thread.currentThread().isInterrupted()) {
                 try {
                     BackgroundWork.checkpoint();
                     database.read(db -> {
@@ -40,11 +41,11 @@ final class CatalogSearch implements AutoCloseable {
                         }
                         return null;
                     });
-                    Thread.sleep(5000);
+                    if (!closing) Thread.sleep(5000);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 } catch (SQLException e) {
-                    if (Thread.currentThread().isInterrupted()) return;
+                    if (closing || Thread.currentThread().isInterrupted()) return;
                     org.slf4j.LoggerFactory.getLogger(CatalogSearch.class).warn("Search index preparation failed", e);
                     try {
                         Thread.sleep(5000);
@@ -251,6 +252,7 @@ final class CatalogSearch implements AutoCloseable {
 
     @Override
     public void close() {
+        closing = true; // Index or JDBC cleanup may consume the shutdown interrupt.
         BackgroundWork.stop(warmer);
         synchronized (this) {
         try {
