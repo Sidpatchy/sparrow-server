@@ -26,6 +26,7 @@ final class Server {
     private final Jukebox jukebox;
     private final Podcasts podcasts;
     private final CatalogSearch search = new CatalogSearch();
+    private final ArtworkVariants artwork = new ArtworkVariants();
     private final PlexAdmin plexAdmin;
 
     Server(Database db, Map<String, String> users) throws Exception {
@@ -122,6 +123,7 @@ final class Server {
                 LoggerFactory.getLogger(Server.class).warn("Unable to start library scan", e);
             }
         }
+        search.start(db);
         try {
             sonicBackfill.start();
         } catch (SQLException e) {
@@ -209,6 +211,7 @@ final class Server {
                                 "topSongsByArtistId",
                                 "sparrowEditions",
                                 "sparrowAlbumGroupSummaries",
+                                "sparrowAlbumGroupTracks",
                                 "sparrowPlexArchive",
                                 "sparrowPlexImport",
                                 "sparrowPlexUpload",
@@ -304,24 +307,10 @@ final class Server {
             }
             if (method.equals("getCoverArt")) {
                 String id = required(ctx, "id");
-                var row =
-                        db.read(c ->
-                                one(
-                                        c,
-                                        id.startsWith("artist:")
-                                                ? "SELECT mime,image FROM catalog_artist_art WHERE"
-                                                        + " artist_id=?"
-                                                : id.startsWith("option:")
-                                                        ? "SELECT mime,image FROM artwork_option"
-                                                                + " WHERE id=?"
-                                                        : "SELECT mime,image FROM"
-                                                                + " catalog_edition_art WHERE"
-                                                                + " edition_id=?",
-                                        id.contains(":") ? id.split(":", 3)[1] : id));
-                var art =
-                        new CoverArt((String) row.get("mime"), (byte[]) row.get("image"))
-                                .thumbnail(integer(ctx, "size", 0, 0, 2048));
-                ctx.contentType(art.mime()).result(art.bytes());
+                var variant = artwork.get(db, id, integer(ctx, "size", 0, 0, 2048));
+                ctx.header("Cache-Control", "private, no-cache").header("ETag", variant.etag());
+                if (variant.etag().equals(ctx.header("If-None-Match"))) ctx.status(304);
+                else ctx.contentType(variant.art().mime()).result(variant.art().bytes());
                 return;
             }
             if (method.equals("stream")
@@ -697,7 +686,8 @@ final class Server {
                                                                 c,
                                                                 required(ctx, "artistId"),
                                                                 user,
-                                                                flag(ctx, "includeAlbums", false)))));
+                                                                flag(ctx, "includeAlbums", false),
+                                                                flag(ctx, "includeTracks", false)))));
                         case "getSparrowAlbumGroup" ->
                                 db.read(c ->
                                         Map.of(

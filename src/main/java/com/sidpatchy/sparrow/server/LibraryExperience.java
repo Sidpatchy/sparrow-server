@@ -56,10 +56,17 @@ final class LibraryExperience {
                         user,
                         user,
                         limit);
-        for (var event : events) {
-            if (event.get("trackId") instanceof String id) {
-                var tracks = Catalog.songs(c, "WHERE t.id=? AND t.available=1", id);
-                if (!tracks.isEmpty()) event.put("track", tracks.getFirst());
+        var ids = events.stream().map(event -> event.get("trackId"))
+                .filter(String.class::isInstance).distinct().toList();
+        if (!ids.isEmpty()) {
+            var tracks = new HashMap<Object, Map<String, Object>>();
+            String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
+            for (var track : Catalog.songs(c,
+                    "WHERE t.available=1 AND t.id IN (" + placeholders + ")", ids.toArray()))
+                tracks.put(track.get("id"), track);
+            for (var event : events) {
+                var track = tracks.get(event.get("trackId"));
+                if (track != null) event.put("track", track);
             }
         }
         return Map.of("recentPlays", Map.of("play", events));

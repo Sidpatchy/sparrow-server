@@ -196,6 +196,9 @@ class EditionPlaybackTest {
                 .at("/albumGroups/group/0/album");
         assertEquals(preferred, aliceSummary.path("id").asText());
         assertFalse(aliceSummary.has("song"));
+        assertEquals(view.get("album"),
+                api("alice", "getSparrowAlbumGroups", "artistId=" + artist + "&includeTracks=true")
+                        .at("/albumGroups/group/0/album"));
         assertEquals(defaultEdition,
                 api("bob", "getSparrowAlbumGroups", "artistId=" + artist + "&includeAlbums=true")
                         .at("/albumGroups/group/0/album/id").asText());
@@ -243,6 +246,9 @@ class EditionPlaybackTest {
         assertEquals(defaultEdition,
                 api("alice", "getSparrowAlbumGroups", "artistId=" + artist + "&includeAlbums=true")
                         .at("/albumGroups/group/0/album/id").asText());
+        assertEquals(fallback.get("album"),
+                api("alice", "getSparrowAlbumGroups", "artistId=" + artist + "&includeTracks=true")
+                        .at("/albumGroups/group/0/album"));
     }
 
     @Test
@@ -432,6 +438,12 @@ class EditionPlaybackTest {
                 8,
                 javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(art.body()))
                         .getWidth());
+        var unchanged = client.send(HttpRequest.newBuilder(uri("alice", "getCoverArt",
+                        "size=8&id=" + dj.get("coverArt").asText()))
+                .header("If-None-Match", art.headers().firstValue("ETag").orElseThrow())
+                .build(), HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals(304, unchanged.statusCode());
+        assertEquals(0, unchanged.body().length);
         var transcoded =
                 client.send(
                         HttpRequest.newBuilder(uri("alice", "stream", "format=mp3&id=" + seed))
@@ -1194,6 +1206,20 @@ class EditionPlaybackTest {
                 "scope=edition&id=" + edition + "&revertArtwork=true");
         assertEquals(
                 edition, api("alice", "getAlbum", "id=" + edition).at("/album/coverArt").asText());
+        var oldCover = client.send(HttpRequest.newBuilder(uri("alice", "getCoverArt",
+                        "size=8&id=" + edition)).build(), HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals("image/jpeg", oldCover.headers().firstValue("Content-Type").orElseThrow());
+        var replacement = new java.awt.image.BufferedImage(16, 16, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+        javax.imageio.ImageIO.write(replacement, "png", folder.resolve("cover.png").toFile());
+        EditionImporter.scan(db, folder, null);
+        var changedCover = client.send(HttpRequest.newBuilder(uri("alice", "getCoverArt",
+                        "size=8&id=" + edition))
+                .header("If-None-Match", oldCover.headers().firstValue("ETag").orElseThrow())
+                .build(), HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals(200, changedCover.statusCode());
+        assertNotEquals(oldCover.headers().firstValue("ETag"), changedCover.headers().firstValue("ETag"));
+        assertEquals("image/png", changedCover.headers().firstValue("Content-Type").orElseThrow());
+        assertEquals(0, javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(changedCover.body())).getRGB(0, 0) >>> 24);
         Files.delete(folder.resolve("cover.png"));
         EditionImporter.scan(db, folder, null);
         assertEquals(

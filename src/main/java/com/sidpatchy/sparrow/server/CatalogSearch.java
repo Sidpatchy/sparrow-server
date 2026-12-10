@@ -17,7 +17,48 @@ final class CatalogSearch implements AutoCloseable {
     private final StandardAnalyzer analyzer = new StandardAnalyzer();
     private ByteBuffersDirectory directory;
     private DirectoryReader reader;
-    private long revision = -1;
+    private volatile long revision = -1;
+    private Thread warmer;
+
+    void start(Database database) {
+        warmer = Thread.startVirtualThread(() -> database.background.run(() -> {
+            while (!Thread.currentThread().isInterrupted()) {
+                try {
+                    BackgroundWork.checkpoint();
+                    database.read(db -> {
+                        long current = revision(db);
+                        if (current != revision) {
+                            try {
+                                var next = build(db);
+                                synchronized (this) {
+                                    if (revision < current) install(next, current);
+                                    else next.close();
+                                }
+                            } catch (IOException e) {
+                                throw new SQLException("Cannot prepare search index", e);
+                            }
+                        }
+                        return null;
+                    });
+                    Thread.sleep(5000);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                } catch (SQLException e) {
+                    if (Thread.currentThread().isInterrupted()) return;
+                    org.slf4j.LoggerFactory.getLogger(CatalogSearch.class).warn("Search index preparation failed", e);
+                    try {
+                        Thread.sleep(5000);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+            }
+        }));
+    }
+
+    private static long revision(Connection db) throws SQLException {
+        return ((Number) Database.one(db, "SELECT revision FROM catalog_state").get("revision")).longValue();
+    }
 
     record Page(int offset, int count) {}
 
@@ -37,12 +78,8 @@ final class CatalogSearch implements AutoCloseable {
     private synchronized Map<String, ?> indexedSearch(Connection db, String text, Map<String, Page> pages)
             throws SQLException {
         try {
-            long current =
-                    ((Number)
-                                    Database.one(db, "SELECT revision FROM catalog_state")
-                                            .get("revision"))
-                            .longValue();
-            if (revision != current) rebuild(db, current);
+            long current = revision(db);
+            if (revision != current) install(build(db), current);
             var terms = new BooleanQuery.Builder();
             int count = 0;
             try (var stream = analyzer.tokenStream("text", text)) {
@@ -102,7 +139,17 @@ final class CatalogSearch implements AutoCloseable {
         }
     }
 
-    private void rebuild(Connection db, long current) throws SQLException, IOException {
+    private record Index(ByteBuffersDirectory directory, DirectoryReader reader) implements AutoCloseable {
+        @Override public void close() throws IOException {
+            try {
+                reader.close();
+            } finally {
+                directory.close();
+            }
+        }
+    }
+
+    private Index build(Connection db) throws SQLException, IOException {
         var next = new ByteBuffersDirectory();
         try {
             try (var writer = new IndexWriter(next, new IndexWriterConfig(analyzer))) {
@@ -139,15 +186,23 @@ final class CatalogSearch implements AutoCloseable {
                          JOIN catalog_group g ON g.id=e.group_id WHERE t.available=1 ORDER BY t.id
                         """);
             }
-            var opened = DirectoryReader.open(next);
-            closeIndex();
-            directory = next;
-            reader = opened;
-            revision = current;
+            return new Index(next, DirectoryReader.open(next));
         } catch (IOException | SQLException | RuntimeException e) {
             next.close();
             throw e;
         }
+    }
+
+    private void install(Index next, long current) throws IOException {
+        try {
+            closeIndex();
+        } catch (IOException e) {
+            next.close();
+            throw e;
+        }
+        directory = next.directory();
+        reader = next.reader();
+        revision = current;
     }
 
     private void add(Connection db, IndexWriter writer, String kind, String sql)
@@ -158,7 +213,16 @@ final class CatalogSearch implements AutoCloseable {
             try (var rows = statement.executeQuery(sql)) {
                 Document doc = null;
                 String previousId = null;
+                int count = 0;
                 while (rows.next()) {
+                    if (count++ % 256 == 0) {
+                        try {
+                            BackgroundWork.checkpoint();
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            throw new SQLException("Search indexing interrupted", e);
+                        }
+                    }
                     String id = rows.getString(1);
                     if (!id.equals(previousId)) {
                         if (doc != null) writer.addDocument(doc);
@@ -186,12 +250,15 @@ final class CatalogSearch implements AutoCloseable {
     }
 
     @Override
-    public synchronized void close() {
+    public void close() {
+        BackgroundWork.stop(warmer);
+        synchronized (this) {
         try {
             closeIndex();
             analyzer.close();
         } catch (IOException e) {
             throw new java.io.UncheckedIOException(e);
+        }
         }
     }
 }

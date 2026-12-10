@@ -164,12 +164,12 @@ final class Catalog {
     }
 
     static List<Map<String, Object>> albumGroups(
-            Connection db, String artistId, String user, boolean includeAlbums) throws SQLException {
+            Connection db, String artistId, String user, boolean includeAlbums, boolean includeTracks) throws SQLException {
         var groups = rows(db, """
                 SELECT id,title AS name FROM catalog_group WHERE
                 artist_id=(SELECT primary_id FROM artist_identity WHERE id=?) ORDER BY title,id
                 """, artistId);
-        if (!includeAlbums || groups.isEmpty()) return groups;
+        if ((!includeAlbums && !includeTracks) || groups.isEmpty()) return groups;
         var options = new HashMap<Object, List<Map<String, Object>>>();
         for (var edition : editions(db, """
                 WHERE "artistId"=(SELECT primary_id FROM artist_identity WHERE id=?)
@@ -185,10 +185,26 @@ final class Catalog {
                 """, user, artistId)) {
             preferences.put(row.get("group_id"), row.get("edition_id"));
         }
+        var albums = new HashMap<String, Map<String, Object>>();
         for (var group : groups) {
             Object id = group.get("id");
             resolvedEdition(options.getOrDefault(id, List.of()), preferences.get(id))
-                    .ifPresent(edition -> group.put("album", edition));
+                    .ifPresent(edition -> {
+                        group.put("album", edition);
+                        if (includeTracks) albums.put((String) edition.get("id"), edition);
+                    });
+        }
+        if (includeTracks) {
+            var ids = new ArrayList<>(albums.keySet());
+            for (int start = 0; start < ids.size(); start += 400) {
+                var batch = ids.subList(start, Math.min(start + 400, ids.size()));
+                String placeholders = String.join(",", Collections.nCopies(batch.size(), "?"));
+                var byEdition = new HashMap<Object, List<Map<String, Object>>>();
+                for (var track : songs(db, "WHERE e.id IN (" + placeholders + ") AND t.available=1"
+                        + " ORDER BY e.id,t.disc,t.position,t.path", batch.toArray()))
+                    byEdition.computeIfAbsent(track.get("albumId"), ignored -> new ArrayList<>()).add(track);
+                for (String id : batch) albums.get(id).put("song", byEdition.getOrDefault(id, List.of()));
+            }
         }
         return groups;
     }

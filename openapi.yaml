@@ -885,6 +885,10 @@ paths:
         in: query
         schema: {type: boolean, default: false}
         description: Include the listener's resolved available album summary for each group.
+      - name: includeTracks
+        in: query
+        schema: {type: boolean, default: false}
+        description: With sparrowAlbumGroupTracks v1, include resolved albums and their ordered tracks.
       - {$ref: '#/components/parameters/Callback'}
       responses:
         '200': {$ref: '#/components/responses/GetSparrowAlbumGroups'}
@@ -911,6 +915,7 @@ paths:
                 properties:
                   artistId: {type: string}
                   includeAlbums: {type: boolean, default: false}
+                  includeTracks: {type: boolean, default: false}
       responses:
         '200': {$ref: '#/components/responses/GetSparrowAlbumGroups'}
         '500': {description: Unexpected internal failure (may be a non-Subsonic HTTP response).}

@@ -81,6 +81,10 @@ record CoverArt(String mime, byte[] bytes) {
     }
 
     CoverArt thumbnail(int limit) throws IOException {
+        return thumbnail(limit, false);
+    }
+
+    CoverArt thumbnail(int limit, boolean compact) throws IOException {
         if (limit == 0) return this;
         try (var input = ImageIO.createImageInputStream(new ByteArrayInputStream(bytes))) {
             var reader = ImageIO.getImageReaders(input).next();
@@ -93,11 +97,12 @@ record CoverArt(String mime, byte[] bytes) {
                 int sample = Math.max(1, longest / limit);
                 params.setSourceSubsampling(sample, sample, 0, 0);
                 var source = reader.read(0, params);
+                boolean opaque = compact && !source.getColorModel().hasAlpha();
                 var scaled =
                         new BufferedImage(
                                 Math.max(1, (int) ((long) w * limit / longest)),
                                 Math.max(1, (int) ((long) h * limit / longest)),
-                                BufferedImage.TYPE_INT_ARGB);
+                                opaque ? BufferedImage.TYPE_INT_RGB : BufferedImage.TYPE_INT_ARGB);
                 var graphics = scaled.createGraphics();
                 try {
                     graphics.setRenderingHint(
@@ -108,6 +113,39 @@ record CoverArt(String mime, byte[] bytes) {
                     graphics.dispose();
                 }
                 var out = new ByteArrayOutputStream();
+                if (compact && !opaque) {
+                    opaque = true;
+                    for (int y = 0; y < scaled.getHeight() && opaque; y++)
+                        for (int x = 0; x < scaled.getWidth(); x++)
+                            if ((scaled.getRGB(x, y) >>> 24) != 255) {
+                                opaque = false;
+                                break;
+                            }
+                }
+                if (opaque) {
+                    if (scaled.getType() != BufferedImage.TYPE_INT_RGB) {
+                        var rgb = new BufferedImage(scaled.getWidth(), scaled.getHeight(),
+                                BufferedImage.TYPE_INT_RGB);
+                        var draw = rgb.createGraphics();
+                        try {
+                            draw.drawImage(scaled, 0, 0, null);
+                        } finally {
+                            draw.dispose();
+                        }
+                        scaled = rgb;
+                    }
+                    var writer = ImageIO.getImageWritersByFormatName("jpeg").next();
+                    try (var output = ImageIO.createImageOutputStream(out)) {
+                        writer.setOutput(output);
+                        var options = writer.getDefaultWriteParam();
+                        options.setCompressionMode(javax.imageio.ImageWriteParam.MODE_EXPLICIT);
+                        options.setCompressionQuality(.85f);
+                        writer.write(null, new javax.imageio.IIOImage(scaled, null, null), options);
+                    } finally {
+                        writer.dispose();
+                    }
+                    return new CoverArt("image/jpeg", out.toByteArray());
+                }
                 ImageIO.write(scaled, "png", out);
                 return new CoverArt("image/png", out.toByteArray());
             } finally {
