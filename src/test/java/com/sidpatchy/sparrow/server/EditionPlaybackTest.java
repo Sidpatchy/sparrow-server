@@ -1454,6 +1454,71 @@ class EditionPlaybackTest {
     }
 
     @Test
+    void missingPortraitPassChecksEachEligibleArtistOnce() throws Exception {
+        db.write(c -> {
+            for (String artist : List.of("primary", "alias", "missing", "suppressed", "retired"))
+                Database.update(c, "INSERT INTO artist(id,name) VALUES(?,?)", artist, artist);
+            Database.update(c, "INSERT INTO artist_merge(artist_id,primary_id) VALUES('alias','primary')");
+            Database.update(c, "INSERT INTO artist_art_override(artist_id,mime,image,revision) VALUES('alias',?,?,?)",
+                    "image/png", new byte[] {1}, "fixture");
+            Database.update(c, """
+                    INSERT INTO artwork_option(id,scope,entity_id,priority,label,source,mime,image)
+                    VALUES('preview','artist','missing',10000,'Preview','fixture','image/png',?)
+                    """, new byte[] {1});
+            Database.update(c, """
+                    INSERT INTO metadata_match(scope,entity_id,field,value,source)
+                    VALUES('artist','suppressed','mbid','','fixture')
+                    """);
+            for (String artist : List.of("primary", "missing", "suppressed", "retired")) {
+                Database.update(c, "INSERT INTO album_group(id,artist_id,title) VALUES(?,?,?)", artist, artist, artist);
+            }
+            for (String edition : List.of("primary", "missing", "second-edition", "suppressed", "retired")) {
+                String artist = edition.equals("second-edition") ? "missing" : edition;
+                Database.update(c, "INSERT INTO edition(id,group_id,folder,label,created) VALUES(?,?,?,?,?)",
+                        edition, artist, "/fixture/" + edition, edition, "2026-01-01");
+                Database.update(c, """
+                        INSERT INTO track(id,edition_id,path,available,sha256,title,artist,disc,position,seconds,bytes,suffix)
+                        VALUES(?,?,?,?,?,'Track',?,1,1,120,1,'flac')
+                        """, edition, edition, "/fixture/" + edition + "/track.flac",
+                        edition.equals("retired") ? 0 : 1, edition, artist);
+                Database.update(c, """
+                        INSERT INTO metadata_match(scope,entity_id,field,value,source)
+                        VALUES('edition',?,'mbid','','fixture')
+                        """, edition);
+            }
+            return null;
+        });
+
+        var provider = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        provider.createContext("/artist", request -> {
+            try (request) {
+                byte[] result = "{}".getBytes(StandardCharsets.UTF_8);
+                request.sendResponseHeaders(200, result.length);
+                request.getResponseBody().write(result);
+            }
+        });
+        provider.start();
+        try {
+            db.write(c -> {
+                Database.update(c, "INSERT INTO server_setting(name,value) VALUES('provider.musicBrainzUrl',?)",
+                        "http://127.0.0.1:" + provider.getAddress().getPort());
+                return null;
+            });
+            var progress = new java.util.ArrayList<OnlineMetadata.Progress>();
+            new OnlineMetadata(db, (url, limit) -> null).refresh(null, null, true, null, progress::add,
+                    (path, error) -> fail(error), link -> {}, summary -> {});
+            assertTrue(progress.stream().anyMatch(p -> p.phase().equals("Preparing artist portrait checks")
+                    && p.current().isEmpty() && p.completed() == 0 && p.total() == 0));
+            var checked = progress.stream().filter(p -> p.phase().equals("Checking artist portraits")
+                    && p.completed() > 0).toList();
+            assertEquals(List.of(new OnlineMetadata.Progress("Checking artist portraits",
+                    "Portrait: missing", 1, 1, 1)), checked);
+        } finally {
+            provider.stop(0);
+        }
+    }
+
+    @Test
     void artworkSearchUsesVerifiedAliasesAndKeepsChoicesWhenAProviderFails() throws Exception {
         Path folder = Files.createDirectory(root.resolve("artwork-sources"));
         Path track = folder.resolve("track.flac");

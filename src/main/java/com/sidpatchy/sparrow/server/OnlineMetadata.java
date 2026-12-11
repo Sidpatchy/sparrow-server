@@ -129,24 +129,27 @@ final class OnlineMetadata {
             checked++;
             progress.accept(new Progress(phase, path, ++done, editions.size(), checked));
         }
+        progress.accept(new Progress("Preparing artist portrait checks", "", 0, 0, checked));
+        // For a presence check, collect portrait IDs once. The display view ranks full images
+        // across merged artists and is too costly to run for every candidate.
         var artists =
                 db.read(c ->
                         rows(
                                 c,
                                 """
-                                SELECT DISTINCT a.* FROM catalog_artist a JOIN catalog_group g ON g.artist_id=a.id
-                                JOIN edition e ON e.group_id=g.id WHERE
-                                """
-                                        + ACTIVE
-                                        + (all
-                                                ? """
-                                                   AND NOT EXISTS(SELECT 1 FROM display_artist_art x WHERE x.artist_id=a.id)
-                                                  AND NOT EXISTS(SELECT 1 FROM metadata_match m WHERE m.scope='artist'
-                                                      AND m.entity_id=a.id AND m.field='mbid' AND m.value='')
-                                                """
-                                                : scope.equals("artist")
-                                                        ? " AND a.id=?"
-                                                        : " AND 1=0"),
+                                WITH active_artists AS (
+                                    SELECT DISTINCT g.artist_id FROM catalog_group g JOIN edition e ON e.group_id=g.id
+                                    WHERE %s
+                                )
+                                SELECT a.* FROM active_artists g JOIN catalog_artist a ON a.id=g.artist_id
+                                WHERE
+                                """.formatted(ACTIVE)
+                                        + (all ? """
+                                                a.id NOT IN (SELECT i.primary_id FROM artist_identity i
+                                                    JOIN catalog_artist_art art ON art.artist_id=i.id)
+                                                AND NOT EXISTS(SELECT 1 FROM metadata_match m WHERE m.scope='artist'
+                                                    AND m.entity_id=a.id AND m.field='mbid' AND m.value='')
+                                                """ : scope.equals("artist") ? " a.id=?" : " 1=0"),
                                 !all && scope.equals("artist")
                                         ? new Object[] {id}
                                         : new Object[0]));
