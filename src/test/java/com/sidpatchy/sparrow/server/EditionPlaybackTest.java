@@ -3,6 +3,7 @@ package com.sidpatchy.sparrow.server;
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import io.javalin.Javalin;
 
@@ -27,6 +28,7 @@ import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 class EditionPlaybackTest {
     // One FLAC frame of mono silence. Tests write real Vorbis comments before importing.
@@ -1309,16 +1311,17 @@ class EditionPlaybackTest {
                 + Recognition.enc(PlexImport.json(invalid))).path("status").asText());
         assertEquals("My track title", api("alice", "getAlbum", "id=" + edition).at("/album/song/0/title").asText());
         var provider = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
-        String release = """
+        var release = new AtomicReference<>((ObjectNode) Responses.JSON.readTree("""
                 {"id":"%s","title":"Correct album","date":"2001-02-03",
                 "artist-credit":[{"name":"Correct artist"}],
                 "release-group":{"id":"aaaaaaaa-0000-4000-8000-000000000003","title":"Correct album","primary-type":"Album","first-release-date":"2000"},
                 "media":[{"position":1,"track-count":1,"tracks":[{"id":"aaaaaaaa-0000-4000-8000-000000000004",
                 "title":"Local title","position":1,"recording":{"id":"aaaaaaaa-0000-4000-8000-000000000005"}}]}]}
-                """.formatted(correct);
+                """.formatted(correct)));
         provider.createContext("/ws/2/release", exchange -> {
             boolean search = exchange.getRequestURI().getPath().equals("/ws/2/release");
-            byte[] body = (search ? "{\"releases\":[" + release + "]}" : release).getBytes(StandardCharsets.UTF_8);
+            String detail = release.get().toString();
+            byte[] body = (search ? "{\"releases\":[" + detail + "]}" : detail).getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(200, body.length);
             try (var output = exchange.getResponseBody()) { output.write(body); }
         });
@@ -1338,8 +1341,24 @@ class EditionPlaybackTest {
             var preview = api("alice", "getSparrowMetadataMatch", params).path("metadataMatchPreview");
             assertEquals(1, preview.path("changes").size(), preview.toString());
             assertEquals(wrong, api("alice", "getAlbum", "id=" + edition).at("/album/musicBrainzId").asText());
-            assertEquals("manual", settingsPost("alice", "setSparrowMetadataMatch", params + "&token="
-                    + preview.path("token").asText()).at("/metadata/matchStatus").asText());
+            String apply = params + "&token=" + preview.path("token").asText();
+            var reordered = release.get().deepCopy();
+            reordered.set("id", reordered.remove("id"));
+            var reorderedTrack = (ObjectNode) reordered.at("/media/0/tracks/0");
+            reorderedTrack.set("title", reorderedTrack.remove("title"));
+            assertEquals(release.get(), reordered);
+            assertNotEquals(release.get().toString(), reordered.toString());
+
+            var changed = reordered.deepCopy();
+            ((ObjectNode) changed.at("/media/0/tracks/0"))
+                    .put("title", "Changed after review");
+            release.set(changed);
+            assertEquals(10, settingsPost("alice", "setSparrowMetadataMatch", apply).at("/error/code").asInt());
+            assertEquals(wrong, api("alice", "getAlbum", "id=" + edition).at("/album/musicBrainzId").asText());
+
+            release.set(reordered);
+            assertEquals("manual", settingsPost("alice", "setSparrowMetadataMatch", apply)
+                    .at("/metadata/matchStatus").asText());
             EditionImporter.scan(db, folder, null, null, true);
             var corrected = api("alice", "getAlbum", "id=" + edition).path("album");
             assertEquals(correct, corrected.path("musicBrainzId").asText());

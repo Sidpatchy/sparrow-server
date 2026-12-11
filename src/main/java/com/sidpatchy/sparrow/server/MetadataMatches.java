@@ -4,7 +4,10 @@ import static com.sidpatchy.sparrow.server.Database.*;
 import static com.sidpatchy.sparrow.server.Recognition.*;
 import static com.sidpatchy.sparrow.server.Server.*;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectWriter;
+import com.fasterxml.jackson.databind.cfg.JsonNodeFeature;
 import io.javalin.http.Context;
 
 import java.io.IOException;
@@ -15,6 +18,9 @@ import java.util.*;
 
 /** User-confirmed provider links are catalog overlays, never new local catalog identities. */
 final class MetadataMatches {
+    private static final ObjectWriter PREVIEW_JSON = Responses.JSON.writer()
+            .with(JsonNodeFeature.WRITE_PROPERTIES_SORTED);
+
     private record Target(String scope, String id, String group, int versions, List<LocalTrack> tracks) {}
     private record LocalTrack(String id, String title, String taggedTitle, int disc, int position, int duration,
                               String path, boolean pinned) {}
@@ -208,7 +214,7 @@ final class MetadataMatches {
         return result;
     }
 
-    private static Preview preview(Target target, JsonNode record) {
+    private static Preview preview(Target target, JsonNode record) throws SQLException {
         var candidate = describe(target.scope(), record);
         var tracks = new ArrayList<RemoteTrack>();
         if (target.scope().equals("edition"))
@@ -242,8 +248,13 @@ final class MetadataMatches {
         for (var track : matches.values()) used.merge(track.id(), 1, Integer::sum);
         matches.values().removeIf(track -> used.get(track.id()) > 1);
         int unmatched = target.scope().equals("edition") ? target.tracks().size() - pinned - matches.size() : 0;
-        String token = Accounts.hash(target.toString() + "\n" + record);
-        return new Preview(candidate, tracks, matches, unmatched, pinned, token);
+        // MusicBrainz can return the same object with its fields in a different order.
+        try {
+            String token = Accounts.hash(PREVIEW_JSON.writeValueAsString(List.of(target, record)));
+            return new Preview(candidate, tracks, matches, unmatched, pinned, token);
+        } catch (JsonProcessingException e) {
+            throw new SQLException("Could not encode the match preview", e);
+        }
     }
 
     private static boolean sameTitle(LocalTrack local, RemoteTrack track) {
