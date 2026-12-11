@@ -315,6 +315,37 @@ when no web distribution is configured.
 For an unattended deployment, set `SPARROW_MUSIC_ROOTS` to the mounted music
 directory and `SPARROW_SCAN_ON_START=true` to begin scanning asynchronously
 when the server starts, even before the first administrator is created.
+
+## Opt-in player diagnostics and MCP
+
+Players discovering `sparrowDiagnostics` v1 can opt in under **Settings →
+Support → Automatic diagnostics**. Reports go only to the signed-in Sparrow
+host. They contain recent operation-only log lines (up to 120), UTC timing,
+app build, platform, connection route, reason, and a random device identifier.
+The server associates each report with the authenticated listener. Raw URLs,
+credentials, media names, search terms and exception messages are excluded.
+Reports wait locally if the host is unreachable; normal playback has priority.
+Administrators can read reports at **Settings → Server → Diagnostic reports**.
+The host limits reports to 256 recent entries, 14 days from receipt, and
+rate-limits new reports per listener. Database backups follow the operator's
+backup retention policy.
+
+`mcp/sparrow_mcp.py` is the initial Sparrow Model Context Protocol server.
+It is a dependency-free Python 3 stdio adapter, with two read-only tools:
+
+- `list_diagnostic_reports` — page through recent report metadata.
+- `get_diagnostic_report` — fetch one report and its timeline by ID.
+
+Run it on the MCP client's machine with `SPARROW_MCP_URL` set to the server
+base URL and `SPARROW_MCP_API_KEY` set to a Sparrow administrator API key.
+For example, configure the client's stdio server with command `python3` and
+argument `/path/to/sparrow-server/mcp/sparrow_mcp.py`, passing those environment
+variables through its secret configuration. The key is an administrator
+credential; keep it outside source control. Use HTTPS remotely, or an
+explicit private-network address such as a Tailscale IP. Credentials are
+sent in the form body and are never printed by the adapter. The adapter
+exposes only the two report-reading operations; no server mutation tools
+or arbitrary database access are available.
 Administrators can override these defaults in Settings → Server, including
 whether automatic scans fetch online metadata and how many album scans run in
 parallel (1–4). The scan report tracks discovery,

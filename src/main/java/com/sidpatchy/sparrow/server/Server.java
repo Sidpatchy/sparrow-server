@@ -64,6 +64,20 @@ final class Server {
                         LoggerFactory.getLogger(Server.class).warn("Waveform backfill failed", e);
                     }
                 }));
+        Thread diagnosticRetention = Thread.startVirtualThread(() -> {
+            try {
+                while (!Thread.currentThread().isInterrupted()) {
+                    try {
+                        PlayerDiagnostics.prune(db);
+                    } catch (SQLException e) {
+                        LoggerFactory.getLogger(Server.class).warn("Unable to prune player diagnostics");
+                    }
+                    Thread.sleep(3_600_000);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
         var app = Javalin.create(
                         config -> {
                             String playerDirectory = System.getenv("SPARROW_PLAYER_DIR");
@@ -94,6 +108,7 @@ final class Server {
                                 });
                             }
                             config.events.serverStopped(search::close);
+                            config.events.serverStopped(() -> BackgroundWork.stop(diagnosticRetention));
                             config.events.serverStopped(plexAdmin::close);
                              config.events.serverStopped(() -> BackgroundWork.stop(waveformBackfill));
                             config.events.serverStopped(downloadEncodes::close);
@@ -252,6 +267,7 @@ final class Server {
                                 "sparrowWaveforms",
                                 "sparrowDownloadTranscoding",
                                 "sparrowPlayerSettings",
+                                "sparrowDiagnostics",
                                 "sparrowMetadata",
                                 "sparrowOnlineArtwork",
                                 "sparrowArtistMerge",
@@ -410,6 +426,21 @@ final class Server {
                         case "startSparrowRadio", "continueSparrowRadio" ->
                                 SonicRadio.handle(db, user, ctx, method.startsWith("continue"));
                         case "reportSparrowListeningEvents" -> TasteProfile.report(db, user, ctx);
+                        case "reportSparrowDiagnostic" -> {
+                            ctx.header("Cache-Control", "no-store");
+                            yield PlayerDiagnostics.submit(db, user, ctx);
+                        }
+                        case "getSparrowDiagnosticReports" -> {
+                            accounts.requireRole(user, "admin");
+                            ctx.header("Cache-Control", "no-store");
+                            yield PlayerDiagnostics.list(db, integer(ctx, "limit", 25, 1, 100),
+                                    integer(ctx, "offset", 0, 0, 256));
+                        }
+                        case "getSparrowDiagnosticReport" -> {
+                            accounts.requireRole(user, "admin");
+                            ctx.header("Cache-Control", "no-store");
+                            yield PlayerDiagnostics.get(db, required(ctx, "id"));
+                        }
                         case "getSparrowTasteProfile" -> db.read(c -> TasteProfile.summary(c, user,
                                 Boolean.parseBoolean(param(ctx, "includeVisualization"))));
                         case "resetSparrowTasteProfile" -> {
