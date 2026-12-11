@@ -306,7 +306,9 @@ and unlinked records.
 Build the sibling `sparrow-player` repository with `./gradlew :composeApp:wasmJsBrowserDistribution`,
 then set `SPARROW_PLAYER_DIR` to its `composeApp/build/dist/wasmJs/productionExecutable`
 directory before starting Sparrow. The static UI is served at `/player/` on the
-same origin as the API. Point this variable at the built distribution (not a
+same origin as the API. Opening the server root (`/`) in a browser redirects to
+`/player/`; requests that do not explicitly accept HTML keep the usual 404.
+Point this variable at the built distribution (not a
 source tree or database directory). The server remains usable with other clients
 when no web distribution is configured.
 

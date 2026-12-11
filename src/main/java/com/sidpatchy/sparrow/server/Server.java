@@ -4,7 +4,9 @@ import static com.sidpatchy.sparrow.server.Database.*;
 
 import io.javalin.Javalin;
 import io.javalin.http.Context;
+import io.javalin.http.HttpStatus;
 
+import org.eclipse.jetty.http.QuotedQualityCSV;
 import org.slf4j.LoggerFactory;
 
 import java.nio.file.Files;
@@ -66,12 +68,21 @@ final class Server {
                         config -> {
                             String playerDirectory = System.getenv("SPARROW_PLAYER_DIR");
                             if (playerDirectory != null && !playerDirectory.isBlank()) {
+                                config.routes.before("/", ctx -> {
+                                    String method = ctx.req().getMethod();
+                                    if (!method.equals("GET") && !method.equals("HEAD")) return;
+                                    ctx.addHeader("Vary", "Accept");
+                                    var accept = new QuotedQualityCSV();
+                                    ctx.req().getHeaders("Accept").asIterator().forEachRemaining(accept::addValue);
+                                    if (accept.getValues().stream()
+                                            .anyMatch(type -> type.split(";", 2)[0].trim().equalsIgnoreCase("text/html"))) {
+                                        redirectToPlayer(ctx, HttpStatus.FOUND);
+                                    }
+                                });
                                 // The shell and its offline worker resolve assets relative to /player/.
                                 config.routes.before("/player", ctx -> {
                                     if ("/player".equals(ctx.path())) {
-                                        String query = ctx.queryString();
-                                        ctx.redirect("/player/" + (query == null ? "" : "?" + query),
-                                                io.javalin.http.HttpStatus.PERMANENT_REDIRECT);
+                                        redirectToPlayer(ctx, HttpStatus.PERMANENT_REDIRECT);
                                     }
                                 });
                                 config.staticFiles.add(files -> {
@@ -139,6 +150,11 @@ final class Server {
             LoggerFactory.getLogger(Server.class).warn("Unable to start Sonic analysis", e);
         }
         return app;
+    }
+
+    private static void redirectToPlayer(Context ctx, HttpStatus status) {
+        String query = ctx.queryString();
+        ctx.redirect("/player/" + (query == null ? "" : "?" + query), status);
     }
 
     private void oidcRoute(Context ctx, String action) throws Exception {
