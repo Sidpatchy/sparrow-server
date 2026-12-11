@@ -400,6 +400,20 @@ Authenticated calls use `u`, `s`, and `t` (hex MD5 of password + salt), `u` and
   `maxBitRate=32..320` in kbps). It requires the download role, applies the
   listener's bitrate cap and supports byte ranges over completed encodes. Encodes
   share a 4 GiB temporary cache. `download` continues to return the original.
+  `sparrowManagedDownloads` adds `cacheSparrowAudio` (`id`, `format=raw|opus|mp3`,
+  `maxBitRate=32..320`), requiring both stream and download permissions and
+  respecting the streaming bitrate cap. All three download endpoints share a
+  server-wide bandwidth budget and admission limit. `SPARROW_DOWNLOAD_MAX_KBPS`
+  defaults to 2048 aggregate kilobits per second (range 64–1,000,000);
+  `SPARROW_DOWNLOAD_MAX_ACTIVE` defaults to 2 simultaneous transfers (range
+  1–16). The budget drops to one quarter during playback streams, one eighth
+  during interactive requests and one sixteenth after slow foreground requests
+  or output backpressure, with a 64 kbps progress floor. Configure the ceiling
+  below the host's usable upload bandwidth; the server cannot infer an ISP's
+  uplink speed from its Ethernet interface. Completed encodes are reused and
+  cache misses run one low-priority encoder at a time. Full capacity returns
+  HTTP 429 with `Retry-After`. Administrators can inspect the live budget and
+  anonymous aggregate counters with `getSparrowTransferStatus`.
   `hls.m3u8` serves adaptive AAC audio HLS and `download` serves original audio
   to authorized listeners. `getCoverArt`
   serves stored covers and optional thumbnails. `scrobble` stores timestamped submissions;

@@ -4,19 +4,21 @@ import io.javalin.http.Context;
 
 import java.io.FilterInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.regex.Pattern;
+import java.util.function.UnaryOperator;
 
 /** Single HTTP byte ranges over a file, including suffix and open-ended ranges. */
 final class RawStream {
     private static final Pattern RANGE = Pattern.compile("bytes=(\\d*)-(\\d*)", Pattern.CASE_INSENSITIVE);
 
     static void send(Context ctx, Path path, String mime) throws IOException {
-        send(ctx, path, mime, null);
+        send(ctx, path, mime, UnaryOperator.identity());
     }
 
-    static void send(Context ctx, Path path, String mime, BackgroundWork priority) throws IOException {
+    static void send(Context ctx, Path path, String mime, UnaryOperator<InputStream> wrap) throws IOException {
         long size = Files.size(path);
         long start = 0, end = size - 1;
         String header = ctx.header("Range");
@@ -37,6 +39,7 @@ final class RawStream {
         }
         long length = end - start + 1;
         var input = Files.newInputStream(path);
+        InputStream response = input;
         try {
             input.skipNBytes(start);
             ctx.contentType(mime).header("Content-Length", Long.toString(length));
@@ -58,9 +61,10 @@ final class RawStream {
                     return n;
                 }
             };
-            ctx.result(priority == null ? range : priority.prioritize(range));
+            response = wrap.apply(range);
+            ctx.result(response);
         } catch (IOException | RuntimeException e) {
-            input.close();
+            response.close();
             throw e;
         }
     }

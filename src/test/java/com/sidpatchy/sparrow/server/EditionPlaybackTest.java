@@ -35,6 +35,7 @@ class EditionPlaybackTest {
     @TempDir Path root;
     private Database db;
     private Javalin server;
+    private TransferGovernor transfers;
     private String pgUrl, pgSchema;
     private final HttpClient client = HttpClient.newHttpClient();
 
@@ -55,7 +56,9 @@ class EditionPlaybackTest {
                                     + "currentSchema="
                                     + pgSchema);
         }
-        server = new Server(db, Map.of("alice", "first", "bob", "second")).start("127.0.0.1", 0);
+        transfers = new TransferGovernor(2048, 2);
+        server = new Server(db, Map.of("alice", "first", "bob", "second"),
+                OidcSettings.configured(db), transfers).start("127.0.0.1", 0);
     }
 
     @AfterEach
@@ -255,6 +258,46 @@ class EditionPlaybackTest {
         assertEquals(fallback.get("album"),
                 api("alice", "getSparrowAlbumGroups", "artistId=" + artist + "&includeTracks=true")
                         .at("/albumGroups/group/0/album"));
+    }
+
+    @Test
+    void managedDownloadsRespectCapacityPermissionsAndRangeResponses() throws Exception {
+        Path dir = Files.createDirectory(root.resolve("managed"));
+        Path path = dir.resolve("01.flac");
+        tagged(path, 1, 1, "Managed");
+        String edition = EditionImporter.scan(db, dir, null);
+        String track = api("alice", "getAlbum", "id=" + edition).at("/album/song/0/id").asText();
+        URI cache = uri("alice", "cacheSparrowAudio", "id=" + track + "&format=raw");
+        try (var first = transfers.admit(); var second = transfers.admit()) {
+            var busy = client.send(HttpRequest.newBuilder(cache).build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(429, busy.statusCode());
+            assertEquals("5", busy.headers().firstValue("Retry-After").orElseThrow());
+            ApiContract.validatePath("/rest/cacheSparrowAudio", "get", 429, Responses.JSON.readTree(busy.body()));
+            var playback = client.send(HttpRequest.newBuilder(uri("alice", "stream", "id=" + track)).build(),
+                    HttpResponse.BodyHandlers.ofByteArray());
+            assertArrayEquals(Files.readAllBytes(path), playback.body());
+            assertEquals("ok", api("alice", "ping", "").get("status").asText());
+            assertEquals(2, api("alice", "getSparrowTransferStatus", "").at("/transferStatus/activeDownloads").asInt());
+        }
+        var partial = client.send(HttpRequest.newBuilder(cache).header("Range", "bytes=0-31").build(),
+                HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals(206, partial.statusCode());
+        assertArrayEquals(java.util.Arrays.copyOf(Files.readAllBytes(path), 32), partial.body());
+        var invalid = client.send(HttpRequest.newBuilder(cache).header("Range", "bytes=999999999-").build(),
+                HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals(416, invalid.statusCode());
+        assertEquals(0, api("alice", "getSparrowTransferStatus", "").at("/transferStatus/activeDownloads").asInt());
+        api("alice", "updateUser", "username=bob&downloadRole=false");
+        var denied = client.send(HttpRequest.newBuilder(uri("bob", "cacheSparrowAudio", "id=" + track + "&format=raw")).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(50, Responses.JSON.readTree(denied.body()).at("/subsonic-response/error/code").asInt());
+        var statusDenied = client.send(HttpRequest.newBuilder(uri("bob", "getSparrowTransferStatus", "")).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(50, Responses.JSON.readTree(statusDenied.body()).at("/subsonic-response/error/code").asInt());
+        api("alice", "updateUser", "username=alice&maxBitRate=96");
+        var capped = client.send(HttpRequest.newBuilder(cache).build(), HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals("audio/mpeg", capped.headers().firstValue("Content-Type").orElseThrow());
+        assertTrue(capped.body().length > 0);
     }
 
     @Test

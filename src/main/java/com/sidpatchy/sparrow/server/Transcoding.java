@@ -28,10 +28,12 @@ final class Transcoding {
     private final Database db;
     private final Map<String, Plan> plans = new ConcurrentHashMap<>();
     private final Podcasts podcasts;
+    private final TransferGovernor transfers;
 
-    Transcoding(Database db, Podcasts podcasts) {
+    Transcoding(Database db, Podcasts podcasts, TransferGovernor transfers) {
         this.db = db;
         this.podcasts = podcasts;
+        this.transfers = transfers;
     }
 
     Map<String, ?> decide(Context ctx, String user) throws Exception {
@@ -287,10 +289,11 @@ final class Transcoding {
         if (mux.equals("aac")) mux = "adts";
         options.addAll(List.of("-f", mux, "pipe:1"));
         String mime = plan.container.equals("mp4") ? "audio/mp4" : Catalog.mime(plan.container);
-        pipe(ctx, checked(track), mime, options, db.background);
+        pipe(ctx, checked(track), mime, options, db.background, transfers);
     }
 
-    static void pipe(Context ctx, Path path, String mime, List<String> options, BackgroundWork priority)
+    static void pipe(Context ctx, Path path, String mime, List<String> options, BackgroundWork priority,
+                     TransferGovernor transfers)
             throws java.io.IOException {
         var process = Audio.ffmpeg(path, options.toArray(String[]::new));
         var stream = new java.io.FilterInputStream(process.getInputStream()) {
@@ -303,6 +306,6 @@ final class Transcoding {
                                 }
                             }
                         };
-        ctx.contentType(mime).result(priority.prioritize(stream));
+        ctx.contentType(mime).result(transfers.playback(priority.prioritize(stream)));
     }
 }

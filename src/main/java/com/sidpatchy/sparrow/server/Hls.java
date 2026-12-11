@@ -18,12 +18,14 @@ final class Hls implements AutoCloseable {
 
     private final Database db;
     private final Podcasts podcasts;
+    private final TransferGovernor transfers;
     private final Map<String, Stream> streams = new ConcurrentHashMap<>();
     private final Semaphore generators = new Semaphore(2);
 
-    Hls(Database db, Podcasts podcasts) {
+    Hls(Database db, Podcasts podcasts, TransferGovernor transfers) {
         this.db = db;
         this.podcasts = podcasts;
+        this.transfers = transfers;
     }
 
     void start(Context ctx, String user) throws Exception {
@@ -132,7 +134,7 @@ final class Hls implements AutoCloseable {
         ctx.header("Cache-Control", "private, no-store");
         RawStream.send(
                 ctx, path, file.endsWith(".m3u8") ? "application/vnd.apple.mpegurl" : "video/mp2t",
-                db.background);
+                input -> transfers.playback(db.background.prioritize(input)));
     }
 
     private void prune() {

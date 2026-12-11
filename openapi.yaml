@@ -3630,6 +3630,20 @@ paths:
       - {name: id, in: query, required: true, schema: {type: string, format: uuid}}
       responses:
         '200': {$ref: '#/components/responses/DiagnosticReport'}
+  /rest/getSparrowTransferStatus:
+    get:
+      tags: [System]
+      operationId: getSparrowTransferStatus
+      summary: Read the server-wide managed audio transfer budget.
+      description: Administrator only. Reports configured and effective aggregate kbps, active streams and transfers, and cumulative counters since startup; no media or listener identifiers.
+      responses:
+        '200': {$ref: '#/components/responses/TransferStatus'}
+    post:
+      tags: [System]
+      operationId: getSparrowTransferStatusPost
+      summary: Read the server-wide managed audio transfer budget (form POST).
+      responses:
+        '200': {$ref: '#/components/responses/TransferStatus'}
   /rest/getSparrowTasteProfile:
     get:
       tags: [Listening]
@@ -4894,6 +4908,7 @@ paths:
             audio/*:
               schema: {type: string, format: binary}
         '416': {description: Requested byte range cannot be satisfied.}
+        '429': {$ref: '#/components/responses/TransferBusy'}
         '500': {description: Unexpected internal failure (may be a non-Subsonic HTTP response).}
     post:
       tags: [Media]
@@ -4929,6 +4944,7 @@ paths:
             audio/*:
               schema: {type: string, format: binary}
         '416': {description: Requested byte range cannot be satisfied.}
+        '429': {$ref: '#/components/responses/TransferBusy'}
         '500': {description: Unexpected internal failure (may be a non-Subsonic HTTP response).}
       parameters:
       - name: Range
@@ -4957,6 +4973,7 @@ paths:
         '200': {$ref: '#/components/responses/Download'}
         '206': {$ref: '#/components/responses/PartialDownload'}
         '416': {description: Requested byte range cannot be satisfied.}
+        '429': {$ref: '#/components/responses/TransferBusy'}
         '500': {description: Encoding or I/O failure.}
     post:
       tags: [Media]
@@ -4983,6 +5000,58 @@ paths:
         '200': {$ref: '#/components/responses/Download'}
         '206': {$ref: '#/components/responses/PartialDownload'}
         '416': {description: Requested byte range cannot be satisfied.}
+        '429': {$ref: '#/components/responses/TransferBusy'}
+        '500': {description: Encoding or I/O failure.}
+  /rest/cacheSparrowAudio:
+    parameters:
+    - name: Range
+      in: header
+      schema: {type: string, example: bytes=0-1023}
+    get:
+      tags: [Media]
+      operationId: cacheSparrowAudio
+      summary: Fetch a complete audio file for background queue caching (sparrowManagedDownloads v1).
+      description: Requires both stream and download roles. Shares the server-wide adaptive budget and completed lossy encodes with pinned downloads. Raw requests respect the account streaming bitrate cap.
+      parameters:
+      - {$ref: '#/components/parameters/ClientVersion'}
+      - {$ref: '#/components/parameters/ClientName'}
+      - {$ref: '#/components/parameters/Format'}
+      - {$ref: '#/components/parameters/Callback'}
+      - {name: id, in: query, required: true, schema: {type: string}}
+      - {name: format, in: query, required: true, schema: {type: string, enum: [raw, opus, mp3]}}
+      - {name: maxBitRate, in: query, schema: {type: integer, minimum: 32, maximum: 320, default: 192}}
+      responses:
+        '200': {$ref: '#/components/responses/Download'}
+        '206': {$ref: '#/components/responses/PartialDownload'}
+        '416': {description: Requested byte range cannot be satisfied.}
+        '429': {$ref: '#/components/responses/TransferBusy'}
+        '500': {description: Encoding or I/O failure.}
+    post:
+      tags: [Media]
+      operationId: cacheSparrowAudioPost
+      summary: Fetch a complete background cache file (form POST).
+      security:
+      - oidcBearer: []
+      - {}
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              allOf:
+              - {$ref: '#/components/schemas/FormAuthentication'}
+              - {$ref: '#/components/schemas/FormOptions'}
+              - type: object
+                required: [id, format]
+                properties:
+                  id: {type: string}
+                  format: {type: string, enum: [raw, opus, mp3]}
+                  maxBitRate: {type: integer, minimum: 32, maximum: 320, default: 192}
+      responses:
+        '200': {$ref: '#/components/responses/Download'}
+        '206': {$ref: '#/components/responses/PartialDownload'}
+        '416': {description: Requested byte range cannot be satisfied.}
+        '429': {$ref: '#/components/responses/TransferBusy'}
         '500': {description: Encoding or I/O failure.}
   /rest/getAvatar:
     get:
@@ -6830,6 +6899,47 @@ components:
       required: false
       schema: {type: string, description: Required for JSONP; a JavaScript function name or dotted property path.}
   responses:
+    TransferBusy:
+      description: Background transfer capacity is full; retry after the indicated delay with backoff.
+      headers:
+        Retry-After: {schema: {type: integer, minimum: 1}}
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [subsonic-response]
+            properties:
+              subsonic-response: {$ref: '#/components/schemas/Failure'}
+        application/xml:
+          schema: {$ref: '#/components/schemas/Failure'}
+    TransferStatus:
+      description: Aggregate transfer limits, current pressure and counters.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [subsonic-response]
+            properties:
+              subsonic-response:
+                oneOf:
+                - {$ref: '#/components/schemas/Failure'}
+                - allOf:
+                  - {$ref: '#/components/schemas/Success'}
+                  - type: object
+                    required: [transferStatus]
+                    properties:
+                      transferStatus:
+                        type: object
+                        required: [maximumKbps, effectiveKbps, maxActive, activeDownloads, activePlayback, interactiveRequests, deferredTransfers, bytesPaced]
+                        properties:
+                          maximumKbps: {type: integer, minimum: 64}
+                          effectiveKbps: {type: integer, minimum: 64}
+                          maxActive: {type: integer, minimum: 1}
+                          activeDownloads: {type: integer, minimum: 0}
+                          activePlayback: {type: integer, minimum: 0}
+                          interactiveRequests: {type: integer, minimum: 0}
+                          deferredTransfers: {type: integer, minimum: 0}
+                          bytesPaced: {type: integer, minimum: 0}
     DiagnosticReceipt:
       description: Accepted (including duplicate IDs), or retry after the supplied delay.
       content:

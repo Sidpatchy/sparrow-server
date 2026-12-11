@@ -24,6 +24,7 @@ final class Server {
     private final SonicBackfill sonicBackfill;
     private final Transcoding transcoding;
     private final DownloadEncodes downloadEncodes = new DownloadEncodes();
+    private final TransferGovernor transfers;
     private final Hls hls;
     private final Jukebox jukebox;
     private final Podcasts podcasts;
@@ -36,15 +37,20 @@ final class Server {
     }
 
     Server(Database db, Map<String, String> users, OidcConfig oidc) throws Exception {
+        this(db, users, oidc, TransferGovernor.configured(System.getenv()));
+    }
+
+    Server(Database db, Map<String, String> users, OidcConfig oidc, TransferGovernor transfers) throws Exception {
         this.db = db;
+        this.transfers = transfers;
         this.search = new CatalogSearch(db);
         this.plexAdmin = new PlexAdmin(db);
         this.accounts = new Accounts(db, users, oidc);
         this.scanner = new LibraryScan(db);
         this.sonicBackfill = new SonicBackfill(db, scanner::isScanning);
         this.podcasts = new Podcasts(db);
-        this.transcoding = new Transcoding(db, podcasts);
-        this.hls = new Hls(db, podcasts);
+        this.transcoding = new Transcoding(db, podcasts, transfers);
+        this.hls = new Hls(db, podcasts, transfers);
         this.jukebox = new Jukebox(db);
     }
 
@@ -130,10 +136,10 @@ final class Server {
                             config.routes.get("/rest/{method}", this::handle);
                             config.routes.post("/rest/{method}", this::handle);
                             config.routes.get(
-                                    "/share/{share}", ctx -> Community.publicShare(db, ctx, false));
+                                     "/share/{share}", ctx -> Community.publicShare(db, ctx, false, transfers));
                             config.routes.get(
                                     "/share/{share}/{track}",
-                                    ctx -> Community.publicShare(db, ctx, true));
+                                     ctx -> Community.publicShare(db, ctx, true, transfers));
                             config.routes.get("/rest/hls/{token}/{file}", hls::segment);
                             config.routes.get("/auth/oidc/status", ctx -> oidcRoute(ctx, "status"));
                             config.routes.get("/auth/oidc/login", ctx -> oidcRoute(ctx, "login"));
@@ -226,13 +232,19 @@ final class Server {
         String format = param(ctx, "f");
         boolean hlsRequest = method.equals("hls") || method.equals("hls.m3u8");
         if (hlsRequest) format = "xml";
+        boolean download = switch (method) {
+            case "download", "downloadSparrowAudio", "cacheSparrowAudio" -> true;
+            default -> false;
+        };
+        boolean foreground = !download && !method.equals("getSparrowTransferStatus");
+        if (foreground) transfers.beginForeground();
         // Long-lived streams must not prevent maintenance for the entire song.
         boolean status = switch (method) {
             case "getScanStatus", "getSparrowScanReport", "getSparrowSonicAnalysisStatus" -> true;
             default -> false;
         };
         boolean interactive = !status && switch (method) {
-            case "stream", "download", "downloadSparrowAudio", "getTranscodeStream", "hls", "hls.m3u8" -> false;
+            case "stream", "download", "downloadSparrowAudio", "cacheSparrowAudio", "getTranscodeStream", "hls", "hls.m3u8" -> false;
             default -> true;
         };
         if (interactive) db.background.beginInteractive();
@@ -266,6 +278,7 @@ final class Server {
                                 "sparrowExperience",
                                 "sparrowWaveforms",
                                 "sparrowDownloadTranscoding",
+                                "sparrowManagedDownloads",
                                 "sparrowPlayerSettings",
                                 "sparrowDiagnostics",
                                 "sparrowMetadata",
@@ -357,20 +370,26 @@ final class Server {
                 else ctx.contentType(variant.art().mime()).result(variant.art().bytes());
                 return;
             }
-            if (method.equals("stream")
-                    || method.equals("download")
-                    || method.equals("downloadSparrowAudio")) {
-                accounts.requireRole(user, method.equals("stream") ? "stream" : "download");
-                if (!method.equals("stream")) {
-                    download(ctx, method.equals("downloadSparrowAudio"), user);
-                    return;
+            if (download) {
+                accounts.requireRole(user, "download");
+                if (method.equals("cacheSparrowAudio")) accounts.requireRole(user, "stream");
+                try (var transfer = transfers.admit()) {
+                    download(ctx, method, user, transfer);
                 }
+                return;
+            }
+            if (method.equals("stream")) {
+                accounts.requireRole(user, "stream");
                 stream(ctx, user);
                 return;
             }
             Map<String, ?> result =
                     switch (method) {
                         case "ping" -> Map.of();
+                        case "getSparrowTransferStatus" -> {
+                            accounts.requireRole(user, "admin");
+                            yield Map.of("transferStatus", transfers.status());
+                        }
                         case "getTranscodeDecision" -> {
                             accounts.requireRole(user, "stream");
                             yield transcoding.decide(ctx, user);
@@ -795,6 +814,10 @@ final class Server {
                     };
             Responses.send(ctx, format, Responses.containsMediaCredits(result)
                     ? db.read(c -> ArtistNames.decorate(c, Annotations.decorate(c, user, result))) : result);
+        } catch (TransferGovernor.Busy e) {
+            transfers.recordDeferred();
+            ctx.status(429).header("Retry-After", Integer.toString(TransferGovernor.RETRY_SECONDS));
+            error(ctx, format, 0, e.getMessage());
         } catch (ApiError e) {
             if (method.equals("getTranscodeStream")) {
                 ctx.status(e.code == 40 || e.code == 44 ? 401 : e.code == 50 ? 403 : 400)
@@ -816,6 +839,7 @@ final class Server {
             if (hlsRequest) ctx.contentType("text/xml; charset=utf-8");
         } finally {
             if (interactive) db.background.endInteractive();
+            if (foreground) transfers.endForeground(System.nanoTime() - started);
             long elapsed = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
             if (elapsed >= 2000 && method.matches("[A-Za-z0-9.]{1,64}"))
                 LoggerFactory.getLogger(Server.class).warn(
@@ -947,7 +971,8 @@ final class Server {
             }
             long offset = position(ctx, "timeOffset", 0L);
             if (("raw".equals(format) || format == null && bitrate == 0) && offset == 0) {
-                RawStream.send(ctx, path, Catalog.mime((String) track.get("suffix")), db.background);
+                RawStream.send(ctx, path, Catalog.mime((String) track.get("suffix")),
+                        input -> transfers.playback(db.background.prioritize(input)));
                 return;
             }
             if (format == null || format.equals("raw")) format = "mp3";
@@ -965,13 +990,13 @@ final class Server {
             if (!format.equals("flac"))
                 output.addAll(List.of("-b:a", Math.min(bitrate == 0 ? 192 : bitrate, 320) + "k"));
             output.addAll(List.of("-f", format, "pipe:1"));
-            Transcoding.pipe(ctx, path, Catalog.mime(format), output, db.background);
+            Transcoding.pipe(ctx, path, Catalog.mime(format), output, db.background, transfers);
         } catch (java.nio.file.NoSuchFileException e) {
             throw new Missing("Track is offline");
         }
     }
 
-    private void download(Context ctx, boolean encoded, String user) throws Exception {
+    private void download(Context ctx, String method, String user, TransferGovernor.Transfer transfer) throws Exception {
         var track = db.read(c -> media(c, podcasts, required(ctx, "id")));
         Path path = Path.of((String) track.get("path"));
         if (!Files.isRegularFile(path)
@@ -979,18 +1004,30 @@ final class Server {
                 || Files.size(path) != ((Number) track.get("bytes")).longValue()) {
             throw new Missing("Track changed or unavailable");
         }
-        if (encoded) {
-            int requested = integer(ctx, "maxBitRate", 128, 32, 320);
+        if (!method.equals("download")) {
+            boolean cache = method.equals("cacheSparrowAudio");
+            String format = required(ctx, "format");
             int cap =
                     db.read(c ->
                             ((Number) Accounts.account(c, user).get("max_bitrate")).intValue());
+            int requested = integer(ctx, "maxBitRate", cache ? 192 : 128, 32, 320);
+            if (cache && format.equals("raw")) {
+                // A queue cache follows the same bitrate restrictions as live playback.
+                if (cap == 0) {
+                    RawStream.send(ctx, path, Catalog.mime((String) track.get("suffix")), transfer::wrap);
+                    return;
+                }
+                format = "mp3";
+                requested = Math.min(cap, 320);
+            }
             downloadEncodes.send(
                     ctx,
                     path,
                     path + ":" + track.get("sha256") + ":" + Files.getLastModifiedTime(path),
-                    required(ctx, "format"),
-                    cap > 0 ? Math.min(cap, requested) : requested);
-        } else RawStream.send(ctx, path, Catalog.mime((String) track.get("suffix")));
+                    format,
+                    cap > 0 ? Math.min(cap, requested) : requested,
+                    db.background, transfer);
+        } else RawStream.send(ctx, path, Catalog.mime((String) track.get("suffix")), transfer::wrap);
     }
 
     static Map<String, Object> media(Connection c, Podcasts podcasts, String id)

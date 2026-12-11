@@ -192,7 +192,7 @@ final class Community {
         return Map.of();
     }
 
-    static void publicShare(Database db, Context ctx, boolean track) throws Exception {
+    static void publicShare(Database db, Context ctx, boolean track, TransferGovernor transfers) throws Exception {
         try {
             String id = ctx.pathParam("share");
             var share =
@@ -241,7 +241,8 @@ final class Community {
                         || !path.equals(path.toRealPath())
                         || Files.size(path) != ((Number) song.get("bytes")).longValue())
                     throw new Missing("Track unavailable");
-                RawStream.send(ctx, path, Catalog.mime((String) song.get("suffix")), db.background);
+                RawStream.send(ctx, path, Catalog.mime((String) song.get("suffix")),
+                        input -> transfers.playback(db.background.prioritize(input)));
             }
         } catch (Missing e) {
             ctx.status(404).result("Share or media unavailable");
