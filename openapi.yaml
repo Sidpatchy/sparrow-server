@@ -2187,9 +2187,10 @@ paths:
       tags: [Library]
       operationId: getLyricsBySongId
       summary: Read structured lyrics
-      description: 'songLyrics v1/v2: embedded text, LRC and optional enhanced word timing. enhanced=true returns
+      description: 'songLyrics v1/v2: library or cached provider lyrics, with optional enhanced word timing. enhanced=true returns
         lyric layers and UTF-8 byte offsets. Omitted end times and agent attribution mean unknown; only main layers
-        returned otherwise.'
+        returned otherwise. When configured, a missing library lyric triggers an online lookup.
+        An unsuccessful match returns an empty list; a provider outage returns a temporary API error.'
       parameters:
       - {$ref: '#/components/parameters/ClientVersion'}
       - {$ref: '#/components/parameters/ClientName'}
@@ -2211,7 +2212,7 @@ paths:
       operationId: getLyricsBySongIdPost
       summary: Read structured lyrics (form POST)
       description: |-
-        songLyrics v1: embedded plain text and synchronized .lrc lines. Language und when unknown.
+        songLyrics v1/v2: library or cached provider lyrics. Language und when unknown.
 
         Equivalent form-encoded operation. Supply the parameters in the body; query parameters are also accepted by Sparrow and take precedence over body values.
       security:
@@ -10964,6 +10965,14 @@ components:
             type: object
             required: [structuredLyrics]
             properties:
+              sparrowSource:
+                type: string
+                enum: [Library, LRCLIB, Karalyr]
+                xml: {attribute: true}
+              sparrowInstrumental:
+                type: boolean
+                description: A provider explicitly matched this recording as instrumental.
+                xml: {attribute: true}
               structuredLyrics:
                 type: array
                 items:

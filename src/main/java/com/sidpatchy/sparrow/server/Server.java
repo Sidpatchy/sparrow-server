@@ -32,6 +32,7 @@ final class Server {
     private final ArtworkVariants artwork = new ArtworkVariants();
     private final MediaArtwork mediaArtwork = new MediaArtwork();
     private final PlexAdmin plexAdmin;
+    private final OnlineLyrics lyrics;
 
     Server(Database db, Map<String, String> users) throws Exception {
         this(db, users, OidcSettings.configured(db));
@@ -42,7 +43,13 @@ final class Server {
     }
 
     Server(Database db, Map<String, String> users, OidcConfig oidc, TransferGovernor transfers) throws Exception {
+        this(db, users, oidc, transfers, new OnlineLyrics(db, System.getenv()));
+    }
+
+    Server(Database db, Map<String, String> users, OidcConfig oidc, TransferGovernor transfers, OnlineLyrics lyrics)
+            throws Exception {
         this.db = db;
+        this.lyrics = lyrics;
         this.transfers = transfers;
         this.search = new CatalogSearch(db);
         this.plexAdmin = new PlexAdmin(db);
@@ -673,8 +680,9 @@ final class Server {
                                 db.read(c -> Browsing.info(c, method, ctx));
                         case "getSimilarSongs", "getSimilarSongs2", "getTopSongs" ->
                                 db.read(c -> Browsing.related(c, method, ctx));
-                        case "getLyrics", "getLyricsBySongId" ->
-                                db.read(c -> Lyrics.fetch(c, method, ctx));
+                        case "getLyrics" -> db.read(c -> Lyrics.legacy(c, ctx));
+                        case "getLyricsBySongId" ->
+                                Lyrics.byId(db, lyrics, required(ctx, "id"), flag(ctx, "enhanced", false));
                         case "getArtists" -> db.read(c -> Map.of("artists", Catalog.artists(c)));
                         case "getArtist" ->
                                 db.read(c ->

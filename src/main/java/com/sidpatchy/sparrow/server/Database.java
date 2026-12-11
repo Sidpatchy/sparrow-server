@@ -45,6 +45,7 @@ final class Database {
             var v14 = script("schema-v14.sql");
             var v15 = script("schema-v15.sql");
             var v16 = script("schema-v16.sql");
+            var v17 = script("schema-v17.sql");
             write(connection -> {
                 int version = (int) one(connection, "PRAGMA user_version").get("user_version");
                 if (version == 0) {
@@ -158,6 +159,12 @@ final class Database {
                         migration.executeUpdate("PRAGMA user_version=16");
                     }
                 }
+                if (version < 17) {
+                    try (var migration = connection.createStatement()) {
+                        migration.executeUpdate(v17);
+                        migration.executeUpdate("PRAGMA user_version=17");
+                    }
+                }
                 return null;
             });
         }
@@ -189,6 +196,7 @@ final class Database {
         var v14 = script("schema-v14.sql");
         var v15 = script("schema-v15.sql");
         var v16 = script("schema-v16.sql");
+        var v17 = script("schema-v17.sql");
         write(c -> {
             try (var s = c.createStatement()) {
                 if (rows(
@@ -278,7 +286,12 @@ final class Database {
                 if (version == 15) {
                     s.executeUpdate(v16);
                     s.executeUpdate("UPDATE sparrow_schema SET version=16");
-                } else if (version != 16) throw new SQLException("Unsupported PostgreSQL schema");
+                    version = 16;
+                }
+                if (version == 16) {
+                    s.executeUpdate(v17);
+                    s.executeUpdate("UPDATE sparrow_schema SET version=17");
+                } else if (version != 17) throw new SQLException("Unsupported PostgreSQL schema");
             }
             return null;
         });
@@ -427,6 +440,7 @@ final class Database {
                                     "metadata_override",
                                     "metadata_match",
                                     "track",
+                                    "track_lyrics_cache",
                                     "track_waveform",
                                     "sonic_analysis",
                                     "sonic_job",
@@ -518,7 +532,7 @@ final class Database {
 
     private static void checkFormat(Connection connection) throws SQLException {
         if (!one(connection, "PRAGMA application_id").get("application_id").equals(APPLICATION_ID)
-                || !List.of(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)
+                || !List.of(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17)
                         .contains(one(connection, "PRAGMA user_version").get("user_version"))) {
             throw new SQLException("Not a supported Sparrow database");
         }

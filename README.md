@@ -229,6 +229,14 @@ unresolved match, is kept in SQL. Ordinary browsing and rescans do not refresh
 it. `identify EDITION_DIRECTORY` explicitly runs identification again, including
 after an offline import or provider failure.
 
+Now Playing’s **Show lyrics** uses embedded lyrics or same-name `.lrc` files
+first. For tracks without local lyrics, the server sends the title, artist,
+album, and duration to LRCLIB, then Karalyr if LRCLIB has no matching result.
+Results are cached on the server; the player also caches viewed lyrics and
+fetches lyrics for explicit music downloads for offline listening. Set
+`SPARROW_LYRICS_ONLINE=false` to disable new external lookups. It defaults to
+off when `SPARROW_OFFLINE=true`.
+
 Repeat `import` on the same directory to rescan. Sparrow keeps both a whole-file
 SHA-256 and a versioned decoded-audio SHA-256 (sample rate, channel layout, and
 signed 32-bit PCM). A tag-only edit or unambiguous rename keeps the track ID;

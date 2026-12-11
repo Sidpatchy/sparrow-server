@@ -89,7 +89,7 @@ class SonicIntegrationTest {
             for (String table : List.of("taste_event", "taste_reset_retry", "taste_reset", "sonic_radio_batch", "sonic_station", "sonic_job", "sonic_analysis"))
                 update(c, "DROP TABLE " + table);
             update(c, "DROP INDEX sonic_track_available_hash");
-            removeMetadataEditorTables(c);
+            removeLaterTables(c);
             update(c, "PRAGMA user_version=12");
             return null;
         });
@@ -406,7 +406,7 @@ class SonicIntegrationTest {
             update(c, "DROP TABLE taste_reset_retry");
             update(c, "DROP TABLE taste_reset");
             update(c, "ALTER TABLE sonic_station DROP COLUMN anchor_id");
-            removeMetadataEditorTables(c);
+            removeLaterTables(c);
             update(c, "PRAGMA user_version=13");
             return null;
         });
@@ -419,7 +419,8 @@ class SonicIntegrationTest {
         });
     }
 
-    private static void removeMetadataEditorTables(Connection c) throws SQLException {
+    private static void removeLaterTables(Connection c) throws SQLException {
+        update(c, "DROP TABLE track_lyrics_cache");
         update(c, "DROP VIEW catalog_metadata_value");
         update(c, "DROP TABLE metadata_match");
         update(c, "DROP TABLE edition_art_override");

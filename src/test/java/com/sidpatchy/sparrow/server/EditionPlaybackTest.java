@@ -544,6 +544,76 @@ class EditionPlaybackTest {
     }
 
     @Test
+    void looksUpAndCachesLyricsWithoutChangingTheLocalCatalog() throws Exception {
+        Path folder = Files.createDirectory(root.resolve("lyrics"));
+        var titles = List.of("Timed", "Plain", "Instrumental", "Unlisted", "Unavailable");
+        for (int i = 0; i < titles.size(); i++) tagged(folder.resolve(i + ".flac"), 1, i + 1, titles.get(i));
+        byte[] original = Files.readAllBytes(folder.resolve("0.flac"));
+        String edition = EditionImporter.scan(db, folder, null);
+        db.write(c -> {
+            Database.update(c, "UPDATE track SET seconds=123 WHERE edition_id=?", edition);
+            return null;
+        });
+        var requests = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var providers = new OnlineLyrics(db, true, url -> {
+            assertTrue(url.getQuery().contains("artist_name=Aphrodite's+Child"));
+            assertTrue(url.getQuery().contains("album_name=666&duration=123"));
+            String title = url.getQuery().split("&")[0].substring("track_name=".length());
+            boolean primary = url.getHost().equals("lrclib.net");
+            requests.add((primary ? "LRCLIB" : "Karalyr") + ":" + title);
+            if (title.equals("Unavailable")) return new OnlineLyrics.Response(503, 60, null);
+            if (title.equals("Unlisted")) return new OnlineLyrics.Response(404, 0, null);
+            var body = Responses.JSON.createObjectNode()
+                    .put("trackName", title).put("artistName", "Aphrodite's Child").put("albumName", "666")
+                    .put("duration", primary && title.equals("Timed") ? 133 : 123);
+            switch (title) {
+                case "Timed" -> body.put("syncedLyrics", "[offset:200]\n[00:01.50]One\n[00:05.00]Two");
+                case "Plain" -> body.put("plainLyrics", "First verse\n\nSecond verse");
+                case "Instrumental" -> body.put("instrumental", true);
+                default -> throw new AssertionError(title);
+            }
+            return new OnlineLyrics.Response(200, 0, body);
+        });
+        server.stop();
+        server = new Server(db, Map.of("alice", "first", "bob", "second"),
+                OidcSettings.configured(db), transfers, providers).start("127.0.0.1", 0);
+        var tracks = api("alice", "getAlbum", "id=" + edition).at("/album/song");
+        String timed = "id=" + tracks.get(0).get("id").asText();
+        var first = api("alice", "getLyricsBySongId", timed).path("lyricsList");
+        assertEquals("Karalyr", first.path("sparrowSource").asText());
+        assertEquals(200, first.at("/structuredLyrics/0/offset").asInt());
+        assertEquals(1500, first.at("/structuredLyrics/0/line/0/start").asInt());
+        assertEquals(first, api("bob", "getLyricsBySongId", timed).path("lyricsList"));
+
+        var plain = api("alice", "getLyricsBySongId", "id=" + tracks.get(1).get("id").asText()).path("lyricsList");
+        assertEquals("LRCLIB", plain.path("sparrowSource").asText());
+        assertFalse(plain.at("/structuredLyrics/0/synced").asBoolean());
+        assertEquals("", plain.at("/structuredLyrics/0/line/1/value").asText());
+        var instrumental = api("alice", "getLyricsBySongId", "id=" + tracks.get(2).get("id").asText());
+        assertTrue(instrumental.at("/lyricsList/sparrowInstrumental").asBoolean());
+        String unlisted = "id=" + tracks.get(3).get("id").asText();
+        assertTrue(api("alice", "getLyricsBySongId", unlisted).at("/lyricsList/structuredLyrics").isEmpty());
+        assertTrue(api("alice", "getLyricsBySongId", unlisted).at("/lyricsList/structuredLyrics").isEmpty());
+        assertEquals(List.of("LRCLIB:Timed", "Karalyr:Timed", "LRCLIB:Plain", "LRCLIB:Instrumental",
+                "LRCLIB:Unlisted", "Karalyr:Unlisted"), requests);
+
+        String unavailable = tracks.get(4).get("id").asText();
+        var response = client.send(HttpRequest.newBuilder(uri("alice", "getLyricsBySongId", "id=" + unavailable))
+                .build(), HttpResponse.BodyHandlers.ofString());
+        var failure = Responses.JSON.readTree(response.body()).path("subsonic-response");
+        assertEquals("failed", failure.path("status").asText());
+        assertEquals("Online lyrics are temporarily unavailable", failure.at("/error/message").asText());
+        assertTrue(db.read(c -> Database.rows(c, "SELECT 1 FROM track_lyrics_cache WHERE track_id=?", unavailable)).isEmpty());
+
+        Files.writeString(folder.resolve("0.lrc"), "[00:02.00]My own lyrics");
+        assertEquals(edition, EditionImporter.scan(db, folder, null));
+        var local = api("alice", "getLyricsBySongId", timed).path("lyricsList");
+        assertEquals("Library", local.path("sparrowSource").asText());
+        assertEquals("My own lyrics", local.at("/structuredLyrics/0/line/0/value").asText());
+        assertArrayEquals(original, Files.readAllBytes(folder.resolve("0.flac")));
+    }
+
+    @Test
     void musicCompatibilityEndpointsAndUserIsolation() throws Exception {
         Path folder = Files.createDirectory(root.resolve("metadata"));
         Path first = folder.resolve("01.flac"), second = folder.resolve("02.flac");
