@@ -1484,6 +1484,7 @@ class EditionPlaybackTest {
         guest.getTag().setField(FieldKey.ARTIST, "Guest Musician");
         guest.getTag().setField(FieldKey.ALBUM_ARTIST, "Side Band");
         guest.commit();
+        tagged(first.resolve("matched.flac"), 1, 2, "Matched track");
         byte[] original = Files.readAllBytes(bandTrack);
         String edition = EditionImporter.scan(db, first, null);
         String bandEdition = EditionImporter.scan(db, second, null);
@@ -1493,6 +1494,11 @@ class EditionPlaybackTest {
         String alias = band.path("artistId").asText();
         String group = band.path("sparrowAlbumGroupId").asText();
         String track = band.at("/song/0/id").asText();
+        String matchedId = album.at("/song/1/id").asText();
+        db.write(c -> Database.update(c, """
+                INSERT INTO metadata_match(scope,entity_id,field,value,source)
+                VALUES('track',?,'artist','Side Band',?)
+                """, matchedId, edition));
         assertNotEquals(primary, alias);
         assertNotEquals(album.path("sparrowAlbumGroupId"), band.path("sparrowAlbumGroupId"));
         api("alice", "star", "artistId=" + alias);
@@ -1535,9 +1541,20 @@ class EditionPlaybackTest {
         assertEquals(
                 "Aphrodite's Child",
                 api("alice", "getSong", "id=" + track).at("/song/artist").asText());
-        assertEquals(
-                "Guest Musician",
-                api("alice", "getAlbum", "id=" + bandEdition).at("/album/song/1/artist").asText());
+        band = api("alice", "getAlbum", "id=" + bandEdition).path("album");
+        assertEquals("Guest Musician", band.at("/song/1/artist").asText());
+        assertTrue(band.at("/song/1/artistId").isMissingNode());
+        var matched = api("alice", "getAlbum", "id=" + edition).at("/album/song/1");
+        assertEquals("Side Band", matched.path("artist").asText());
+        assertEquals(primary, matched.path("artistId").asText());
+        String matchedParams = "scope=track&id=" + matchedId;
+        assertEquals("ok", settingsPost("alice", "setSparrowMetadata",
+                matchedParams + "&field=artist=Side%20Band%20feat.%20Guest%20Musician").path("status").asText());
+        var featured = api("alice", "getAlbum", "id=" + edition).at("/album/song/1");
+        assertEquals("Side Band feat. Guest Musician", featured.path("artist").asText());
+        assertTrue(featured.path("artistId").isMissingNode());
+        assertEquals("ok", settingsPost("alice", "setSparrowMetadata", matchedParams + "&revert=artist")
+                .path("status").asText());
         EditionImporter.scan(db, second, null);
         band = api("alice", "getAlbum", "id=" + bandEdition).path("album");
         assertEquals(primary, band.path("artistId").asText());
@@ -1576,6 +1593,10 @@ class EditionPlaybackTest {
                 api("alice", "getAlbum", "id=" + bandEdition).at("/album/artistId").asText());
         assertEquals(
                 alias, api("alice", "getAlbum", "id=" + newEdition).at("/album/artistId").asText());
+        var separated = api("alice", "getAlbum", "id=" + edition).at("/album/song/1");
+        assertEquals(matchedId, separated.path("id").asText());
+        assertEquals("Side Band", separated.path("artist").asText());
+        assertTrue(separated.path("artistId").isMissingNode());
         assertEquals(alias, api("alice", "getStarred2", "").at("/starred2/artist/0/id").asText());
         assertEquals(
                 2,

@@ -33,8 +33,14 @@ final class Catalog {
             """
             SELECT t.id,t.title,t.artist,t.seconds AS duration,t.disc AS "discNumber",t.position AS track,
                    t.bytes AS size,t.suffix,t.genre,e.id AS "albumId",e.id AS parent,g.title AS album,art.cover_id AS "coverArt",
-                    CASE WHEN lower(t.artist)=lower((SELECT a.name FROM catalog_artist a WHERE a.id=g.artist_id))
-                       THEN g.artist_id END AS "artistId",t.recording_mbid AS "musicBrainzId",
+                    CASE WHEN EXISTS(
+                        SELECT 1 FROM artist a JOIN catalog_artist credit ON credit.id=a.id
+                        WHERE a.id=g.artist_id AND lower(t.artist) IN (lower(a.name),lower(credit.name))
+                    ) OR EXISTS(
+                        SELECT 1 FROM artist_merge m JOIN artist a ON a.id=m.artist_id
+                        JOIN catalog_artist credit ON credit.id=a.id
+                        WHERE m.primary_id=g.artist_id AND lower(t.artist) IN (lower(a.name),lower(credit.name))
+                    ) THEN g.artist_id END AS "artistId",t.recording_mbid AS "musicBrainzId",
                     coalesce(g.display_year,g.original_year,e.edition_year) AS year,
                      t.sampling_rate AS "samplingRate",t.bit_depth AS "bitDepth",t.bit_rate AS "bitRate"
              """;
