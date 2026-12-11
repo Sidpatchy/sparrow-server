@@ -66,6 +66,14 @@ final class Server {
                         config -> {
                             String playerDirectory = System.getenv("SPARROW_PLAYER_DIR");
                             if (playerDirectory != null && !playerDirectory.isBlank()) {
+                                // The shell and its offline worker resolve assets relative to /player/.
+                                config.routes.before("/player", ctx -> {
+                                    if ("/player".equals(ctx.path())) {
+                                        String query = ctx.queryString();
+                                        ctx.redirect("/player/" + (query == null ? "" : "?" + query),
+                                                io.javalin.http.HttpStatus.PERMANENT_REDIRECT);
+                                    }
+                                });
                                 config.staticFiles.add(files -> {
                                     files.hostedPath = "/player";
                                     files.directory =
