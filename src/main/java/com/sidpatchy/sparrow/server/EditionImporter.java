@@ -45,6 +45,22 @@ final class EditionImporter {
             Integer bitDepth,
             Integer bitRate) {}
 
+    record LocalTags(String title, String artist, String albumArtist, String album,
+                     Integer year, Integer originalYear, Integer disc, Integer position) {}
+
+    static LocalTags localTags(Path path) throws Exception {
+        if (OpusTags.supports(path)) {
+            var tags = OpusTags.read(path);
+            return new LocalTags(tags.text("TITLE"), tags.text("ARTIST"), tags.text("ALBUMARTIST"), tags.text("ALBUM"),
+                    number(tags.text("DATE")), number(tags.text("ORIGINALDATE")),
+                    number(tags.text("DISCNUMBER")), number(tags.text("TRACKNUMBER")));
+        }
+        var tag = AudioFileIO.read(path.toFile()).getTag();
+        return new LocalTags(text(tag, FieldKey.TITLE), text(tag, FieldKey.ARTIST),
+                text(tag, FieldKey.ALBUM_ARTIST), text(tag, FieldKey.ALBUM), number(text(tag, FieldKey.YEAR)),
+                originalYear(tag), number(text(tag, FieldKey.DISC_NO)), number(text(tag, FieldKey.TRACK)));
+    }
+
     static String scan(Database database, Path directory, String label) throws Exception {
         return scan(database, directory, label, null);
     }
@@ -100,11 +116,26 @@ final class EditionImporter {
                 database.read(c ->
                         rows(
                                 c,
-                                "SELECT recognition FROM edition WHERE folder=? OR id=?",
+                                """
+                                SELECT e.recognition,CASE WHEN EXISTS(
+                                    SELECT 1 FROM metadata_match m WHERE m.field='mbid'
+                                    AND m.scope='edition' AND m.entity_id=e.id)
+                                    THEN 1 ELSE 0 END AS edition_locked,
+                                    CASE WHEN EXISTS(SELECT 1 FROM metadata_match m WHERE
+                                        m.field='mbid' AND m.scope='release' AND m.entity_id=e.group_id)
+                                    OR EXISTS(SELECT 1 FROM metadata_override m WHERE
+                                        m.scope='release' AND m.entity_id=e.group_id)
+                                    THEN 1 ELSE 0 END AS group_locked
+                                FROM edition e WHERE e.folder=? OR e.id=?
+                                """,
                                 folder.toString(),
                                 relocatedEdition));
         var evidence = Responses.JSON.createObjectNode();
-        if (!identify
+        boolean editionLocked = !previous.isEmpty()
+                && ((Number) previous.getFirst().get("edition_locked")).intValue() == 1;
+        if (editionLocked) {
+            evidence.put("status", "manual");
+        } else if (!identify
                 && !previous.isEmpty()
                 && previous.getFirst().get("recognition") instanceof String saved) {
             evidence =
@@ -132,7 +163,7 @@ final class EditionImporter {
         } else {
             evidence.put("status", "offline");
         }
-        var resolved = Recognition.apply(songs, evidence);
+        var resolved = editionLocked ? songs : Recognition.apply(songs, evidence);
         var localMetadata = new HashMap<Path, Lyrics>();
         for (Song song : songs) {
             BackgroundWork.checkpoint();
@@ -180,7 +211,9 @@ final class EditionImporter {
                                 folder.toString(),
                                 relocatedEdition);
                     }
-                    String edition = saveEdition(db, folder, label, resolved, confirmed);
+                    boolean groupLocked = editionLocked || (!previous.isEmpty()
+                            && ((Number) previous.getFirst().get("group_locked")).intValue() == 1);
+                    String edition = saveEdition(db, folder, label, resolved, confirmed, groupLocked);
                     if (releaseTypes != null)
                         update(
                                 db,
@@ -406,7 +439,7 @@ final class EditionImporter {
     }
 
     private static String saveEdition(
-            Connection db, Path folder, String label, List<Song> songs, boolean confirmed)
+            Connection db, Path folder, String label, List<Song> songs, boolean confirmed, boolean matchLocked)
             throws SQLException {
         var existing =
                 rows(
@@ -453,7 +486,7 @@ final class EditionImporter {
                     Instant.now().toString());
         } else {
             var old = existing.getFirst();
-            if (confirmed) {
+            if (confirmed && !matchLocked) {
                 String group = findGroup(db, artist, album, groupMbid, originalYear);
                 if (!group.equals(old.get("group_id"))) {
                     update(db, "UPDATE edition SET group_id=? WHERE id=?", group, old.get("id"));
@@ -471,13 +504,13 @@ final class EditionImporter {
                             old.get("id"));
                     old.put("group_id", group);
                 }
-            } else if (groupMbid != null && old.containsKey("release_group_mbid")) {
+            } else if (!matchLocked && groupMbid != null && old.containsKey("release_group_mbid")) {
                 if (!groupMbid.equals(old.get("release_group_mbid"))) {
                     throw new IllegalArgumentException(
                             "This folder now contains a different release group; import it"
                                     + " separately");
                 }
-            } else if (album != null && !album.equalsIgnoreCase((String) old.get("title"))) {
+            } else if (!matchLocked && album != null && !album.equalsIgnoreCase((String) old.get("title"))) {
                 throw new IllegalArgumentException(
                         "Album title changed; check the edition before reimporting");
             }

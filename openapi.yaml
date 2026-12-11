@@ -4302,11 +4302,93 @@ paths:
               revert: {style: form, explode: true}
       responses:
         '200': {$ref: '#/components/responses/SparrowMetadata'}
+  /rest/setSparrowMetadataBatch:
+    post:
+      tags: [System]
+      operationId: setSparrowMetadataBatch
+      summary: Save catalog corrections for multiple items atomically (administrator only).
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              allOf:
+              - {$ref: '#/components/schemas/FormAuthentication'}
+              - {$ref: '#/components/schemas/FormOptions'}
+              - type: object
+                required: [edits]
+                properties:
+                  edits:
+                    type: string
+                    description: JSON array of up to 200 objects with scope, id, fields (a string map), and revert (a field-name array).
+      responses:
+        '200': {$ref: '#/components/responses/SparrowMetadata'}
+  /rest/uploadSparrowArtwork:
+    post:
+      tags: [System]
+      operationId: uploadSparrowArtwork
+      summary: Upload an album cover or artist portrait without changing music files (administrator only).
+      parameters:
+      - {name: scope, in: query, required: true, schema: {type: string, enum: [artist, edition]}}
+      - {name: id, in: query, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: {type: string, format: binary, description: JPEG PNG or GIF image, up to 12 MiB.}
+      responses:
+        '200': {$ref: '#/components/responses/SparrowMetadata'}
+  /rest/searchSparrowMetadataMatches:
+    get:
+      tags: [System]
+      operationId: searchSparrowMetadataMatches
+      summary: Search MusicBrainz without changing the catalog (administrator only).
+      parameters:
+      - {name: scope, in: query, required: true, schema: {type: string, enum: [artist, edition, track]}}
+      - {name: id, in: query, required: true, schema: {type: string}}
+      - {name: title, in: query, required: true, schema: {type: string, maxLength: 256}}
+      - {name: artist, in: query, schema: {type: string, maxLength: 256}}
+      responses:
+        '200': {$ref: '#/components/responses/SparrowMetadata'}
+  /rest/getSparrowMetadataMatch:
+    get:
+      tags: [System]
+      operationId: getSparrowMetadataMatch
+      summary: Preview a MusicBrainz match and compare tracklists (administrator only).
+      parameters:
+      - {name: scope, in: query, required: true, schema: {type: string, enum: [artist, edition, track]}}
+      - {name: id, in: query, required: true, schema: {type: string}}
+      - {name: matchId, in: query, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {$ref: '#/components/responses/SparrowMetadata'}
+  /rest/setSparrowMetadataMatch:
+    post:
+      tags: [System]
+      operationId: setSparrowMetadataMatch
+      summary: Apply a reviewed MusicBrainz match or keep local metadata (administrator only).
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              allOf:
+              - {$ref: '#/components/schemas/FormAuthentication'}
+              - {$ref: '#/components/schemas/FormOptions'}
+              - type: object
+                required: [scope, id]
+                properties:
+                  scope: {type: string, enum: [artist, edition, track]}
+                  id: {type: string}
+                  matchId: {type: string, format: uuid}
+                  token: {type: string, description: Preview token required when applying a match.}
+                  remove: {type: boolean, description: Keep local metadata and suppress automatic matching.}
+      responses:
+        '200': {$ref: '#/components/responses/SparrowMetadata'}
   /rest/refreshSparrowMetadata:
     post:
       tags: [System]
       operationId: refreshSparrowMetadata
-      summary: Start online metadata and artwork enrichment (administrator only), even in offline mode.
+      summary: Enrich missing metadata or search for artwork for one item (administrator only).
       requestBody:
         required: true
         content:
@@ -8155,6 +8237,13 @@ components:
                         detectedPortrait: {type: boolean}
                         overridePortrait: {type: boolean}
                         selectedArtwork: {type: string}
+                        coverArt: {type: string}
+                        uploadedArtwork: {type: boolean}
+                        groupId: {type: string}
+                        albumId: {type: string}
+                        versions: {type: integer}
+                        matchId: {type: string}
+                        matchStatus: {type: string, enum: [unknown, detected, manual, unmatched]}
                         artworkOptions:
                           type: array
                           items:
@@ -8165,6 +8254,23 @@ components:
                               label: {type: string}
                               source: {type: string}
                               coverArt: {type: string}
+                    metadataBatch:
+                      type: array
+                      items: {type: object, required: [scope, id, fields]}
+                    metadataMatches:
+                      type: array
+                      items: {$ref: '#/components/schemas/MetadataMatchCandidate'}
+                    metadataMatchPreview:
+                      type: object
+                      required: [candidate, tracks, changes, unmatched, pinned, versions, token]
+                      properties:
+                        candidate: {$ref: '#/components/schemas/MetadataMatchCandidate'}
+                        tracks: {type: array, items: {type: object, required: [title, disc, position, duration]}}
+                        changes: {type: array, items: {type: object, required: [id, before, after, disc, position]}}
+                        unmatched: {type: integer}
+                        pinned: {type: integer}
+                        versions: {type: integer}
+                        token: {type: string}
                     metadataSettings:
                       type: object
                       required: [writeback]
@@ -8911,6 +9017,21 @@ components:
         application/javascript:
           schema: {type: string, description: JSONP callback wrapper.}
   schemas:
+    MetadataMatchCandidate:
+      type: object
+      required: [id, title]
+      properties:
+        id: {type: string, format: uuid}
+        title: {type: string}
+        artist: {type: string}
+        date: {type: string}
+        country: {type: string}
+        disambiguation: {type: string}
+        label: {type: string}
+        format: {type: string}
+        discs: {type: integer}
+        trackCount: {type: integer}
+        duration: {type: integer, description: Recording duration in seconds.}
     DiagnosticMetadata:
       type: object
       required: [id, device, platform, build, route, reason, occurredAt]

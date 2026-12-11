@@ -1230,6 +1230,102 @@ class EditionPlaybackTest {
     }
 
     @Test
+    void metadataWorkspaceUploadsCoversAndCorrectsMatchesWithoutReplacingLocalTracks() throws Exception {
+        Path folder = Files.createDirectory(root.resolve("workspace"));
+        Path file = folder.resolve("track.flac");
+        tagged(file, 1, 1, "Local title");
+        String edition = EditionImporter.scan(db, folder, "My copy");
+        var album = api("alice", "getAlbum", "id=" + edition).path("album");
+        String group = album.path("sparrowAlbumGroupId").asText();
+        String track = album.at("/song/0/id").asText();
+        String wrong = "aaaaaaaa-0000-4000-8000-000000000001";
+        String correct = "aaaaaaaa-0000-4000-8000-000000000002";
+        db.write(c -> {
+            Database.update(c, "UPDATE edition SET release_mbid=? WHERE id=?", wrong, edition);
+            return null;
+        });
+        byte[] original = Files.readAllBytes(file);
+        var image = new java.awt.image.BufferedImage(500, 500, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        var entropy = new java.util.Random(17);
+        for (int y = 0; y < 500; y++) for (int x = 0; x < 500; x++) image.setRGB(x, y, entropy.nextInt());
+        var png = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(image, "png", png);
+        assertTrue(png.size() > 512 * 1024);
+        var upload = client.send(HttpRequest.newBuilder(uri("alice", "uploadSparrowArtwork", "scope=edition&id=" + edition))
+                .header("Content-Type", "application/octet-stream")
+                .POST(HttpRequest.BodyPublishers.ofByteArray(png.toByteArray())).build(), HttpResponse.BodyHandlers.ofString());
+        var uploaded = Responses.JSON.readTree(upload.body());
+        ApiContract.validate("uploadSparrowArtwork", "post", uploaded);
+        assertTrue(uploaded.at("/subsonic-response/metadata/uploadedArtwork").asBoolean(), uploaded.toString());
+        String cover = uploaded.at("/subsonic-response/metadata/coverArt").asText();
+        assertFalse(cover.isBlank());
+        assertEquals(cover, api("alice", "getAlbum", "id=" + edition).at("/album/song/0/coverArt").asText());
+        var edits = List.of(Map.of("scope", "track", "id", track, "fields", Map.of("title", "My track title")),
+                Map.of("scope", "release", "id", group, "fields", Map.of("originalYear", "1999")));
+        assertEquals(2, settingsPost("alice", "setSparrowMetadataBatch", "edits="
+                + Recognition.enc(PlexImport.json(edits))).path("metadataBatch").size());
+        var invalid = List.of(Map.of("scope", "track", "id", track, "fields", Map.of("title", "Should roll back")),
+                Map.of("scope", "track", "id", "missing", "fields", Map.of("title", "Missing")));
+        assertEquals("failed", settingsPost("alice", "setSparrowMetadataBatch", "edits="
+                + Recognition.enc(PlexImport.json(invalid))).path("status").asText());
+        assertEquals("My track title", api("alice", "getAlbum", "id=" + edition).at("/album/song/0/title").asText());
+        var provider = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        String release = """
+                {"id":"%s","title":"Correct album","date":"2001-02-03",
+                "artist-credit":[{"name":"Correct artist"}],
+                "release-group":{"id":"aaaaaaaa-0000-4000-8000-000000000003","title":"Correct album","primary-type":"Album","first-release-date":"2000"},
+                "media":[{"position":1,"track-count":1,"tracks":[{"id":"aaaaaaaa-0000-4000-8000-000000000004",
+                "title":"Local title","position":1,"recording":{"id":"aaaaaaaa-0000-4000-8000-000000000005"}}]}]}
+                """.formatted(correct);
+        provider.createContext("/ws/2/release", exchange -> {
+            boolean search = exchange.getRequestURI().getPath().equals("/ws/2/release");
+            byte[] body = (search ? "{\"releases\":[" + release + "]}" : release).getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            try (var output = exchange.getResponseBody()) { output.write(body); }
+        });
+        provider.start();
+        try {
+            String providerUrl = "http://127.0.0.1:" + provider.getAddress().getPort() + "/ws/2";
+            db.write(c -> {
+                Database.update(c, "INSERT INTO server_setting(name,value) VALUES('provider.musicBrainzUrl',?)", providerUrl);
+                return null;
+            });
+            var denied = client.send(HttpRequest.newBuilder(uri("bob", "searchSparrowMetadataMatches",
+                            "scope=edition&id=" + edition + "&title=Local")).build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(50, Responses.JSON.readTree(denied.body()).at("/subsonic-response/error/code").asInt());
+            var found = api("alice", "searchSparrowMetadataMatches", "scope=edition&id=" + edition + "&title=Correct");
+            assertEquals(correct, found.at("/metadataMatches/0/id").asText(), found.toString());
+            String params = "scope=edition&id=" + edition + "&matchId=" + correct;
+            var preview = api("alice", "getSparrowMetadataMatch", params).path("metadataMatchPreview");
+            assertEquals(1, preview.path("changes").size(), preview.toString());
+            assertEquals(wrong, api("alice", "getAlbum", "id=" + edition).at("/album/musicBrainzId").asText());
+            assertEquals("manual", settingsPost("alice", "setSparrowMetadataMatch", params + "&token="
+                    + preview.path("token").asText()).at("/metadata/matchStatus").asText());
+            EditionImporter.scan(db, folder, null, null, true);
+            var corrected = api("alice", "getAlbum", "id=" + edition).path("album");
+            assertEquals(correct, corrected.path("musicBrainzId").asText());
+            assertEquals("Correct album", corrected.path("name").asText());
+            assertEquals("Correct artist", corrected.path("artist").asText());
+            assertEquals(1999, corrected.at("/originalReleaseDate/year").asInt());
+            assertEquals(cover, corrected.path("coverArt").asText());
+            assertEquals(track, corrected.at("/song/0/id").asText());
+            assertEquals("My track title", corrected.at("/song/0/title").asText());
+            assertEquals("unmatched", settingsPost("alice", "setSparrowMetadataMatch", "scope=edition&id="
+                    + edition + "&remove=true").at("/metadata/matchStatus").asText());
+            EditionImporter.scan(db, folder, null, null, true);
+            var unmatched = api("alice", "getAlbum", "id=" + edition).path("album");
+            assertEquals("", unmatched.path("musicBrainzId").asText());
+            assertEquals(album.path("name"), unmatched.path("name"));
+            assertEquals(cover, unmatched.path("coverArt").asText());
+            settingsPost("alice", "setSparrowMetadata", "scope=edition&id=" + edition + "&revertArtwork=true");
+            assertFalse(api("alice", "getAlbum", "id=" + edition).path("album").has("coverArt"));
+            assertArrayEquals(original, Files.readAllBytes(file));
+        } finally {
+            provider.stop(0);
+        }
+    }
+
+    @Test
     void onlineArtworkChoicesRemainAvailableAfterRescan() throws Exception {
         Path folder = Files.createDirectory(root.resolve("artwork"));
         tagged(folder.resolve("track.flac"), 1, 1, "Track");

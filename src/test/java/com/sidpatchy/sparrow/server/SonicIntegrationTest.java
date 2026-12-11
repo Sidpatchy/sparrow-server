@@ -15,6 +15,8 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.util.*;
 
 import static com.sidpatchy.sparrow.server.Database.*;
@@ -87,6 +89,7 @@ class SonicIntegrationTest {
             for (String table : List.of("taste_event", "taste_reset_retry", "taste_reset", "sonic_radio_batch", "sonic_station", "sonic_job", "sonic_analysis"))
                 update(c, "DROP TABLE " + table);
             update(c, "DROP INDEX sonic_track_available_hash");
+            removeMetadataEditorTables(c);
             update(c, "PRAGMA user_version=12");
             return null;
         });
@@ -403,6 +406,7 @@ class SonicIntegrationTest {
             update(c, "DROP TABLE taste_reset_retry");
             update(c, "DROP TABLE taste_reset");
             update(c, "ALTER TABLE sonic_station DROP COLUMN anchor_id");
+            removeMetadataEditorTables(c);
             update(c, "PRAGMA user_version=13");
             return null;
         });
@@ -413,6 +417,12 @@ class SonicIntegrationTest {
             }
             return null;
         });
+    }
+
+    private static void removeMetadataEditorTables(Connection c) throws SQLException {
+        update(c, "DROP VIEW catalog_metadata_value");
+        update(c, "DROP TABLE metadata_match");
+        update(c, "DROP TABLE edition_art_override");
     }
 
     private static TrackTaste trackTaste(Database db, String user, String track, long now) throws Exception {

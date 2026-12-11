@@ -187,7 +187,7 @@ final class Browsing {
             var album =
                     one(
                             c,
-                            "SELECT release_mbid FROM edition WHERE id=? OR id=(SELECT edition_id"
+                            "SELECT release_mbid FROM catalog_edition WHERE id=? OR id=(SELECT edition_id"
                                     + " FROM track WHERE id=?)",
                             id,
                             id);

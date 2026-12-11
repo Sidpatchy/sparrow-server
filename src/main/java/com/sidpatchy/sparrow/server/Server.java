@@ -287,6 +287,7 @@ final class Server {
                                 "sparrowPlayerSettings",
                                 "sparrowDiagnostics",
                                 "sparrowMetadata",
+                                "sparrowMetadataEditor",
                                 "sparrowOnlineArtwork",
                                 "sparrowArtistMerge",
                                 "sparrowManagement",
@@ -550,6 +551,18 @@ final class Server {
                         case "getSparrowMetadata", "setSparrowMetadata" -> {
                             accounts.requireRole(user, "admin");
                             yield MetadataEditor.handle(db, ctx, method.startsWith("set"));
+                        }
+                        case "setSparrowMetadataBatch", "uploadSparrowArtwork",
+                                "searchSparrowMetadataMatches", "getSparrowMetadataMatch",
+                                "setSparrowMetadataMatch" -> {
+                            accounts.requireRole(user, "admin");
+                            yield switch (method) {
+                                case "setSparrowMetadataBatch" -> MetadataEditor.batch(db, ctx);
+                                case "uploadSparrowArtwork" -> MetadataEditor.upload(db, ctx);
+                                case "searchSparrowMetadataMatches" -> MetadataMatches.search(db, ctx);
+                                case "getSparrowMetadataMatch" -> MetadataMatches.preview(db, ctx);
+                                default -> MetadataMatches.set(db, ctx, scanner);
+                            };
                         }
                         case "inspectSparrowPlexImport",
                                 "uploadSparrowPlexImport",

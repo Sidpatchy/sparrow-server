@@ -449,9 +449,15 @@ Authenticated calls use `u`, `s`, and `t` (hex MD5 of password + salt), `u` and
   Catalog edits never write files. File write-back is disabled by default;
   `setSparrowMetadataSettings` can enable explicit single-track FLAC and MP3
   tag writes through `getSparrowTagPreview` and `writeSparrowTags`. The server
-  validates the preview, verifies unchanged audio, and atomically replaces the
-  individual file. Artist, release and edition edits remain catalog-only.
- - **`sparrowOnlineArtwork` v1:** Online scans enrich missing release types from
+   validates the preview, verifies unchanged audio, and atomically replaces the
+   individual file. Artist, release and edition edits remain catalog-only.
+ - **`sparrowMetadataEditor` v1:** The player exposes **Edit album**, **Change cover**,
+   and **Fix match** on the item you're viewing. `setSparrowMetadataBatch` saves
+   several catalog edits together, and `uploadSparrowArtwork` stores JPEG, PNG
+   or GIF images for albums and artists. MusicBrainz match search and preview
+   do not change the catalog. Applying or removing a match preserves local IDs,
+   manual edits, and music files, and takes precedence over automatic matching.
+  - **`sparrowOnlineArtwork` v1:** Online scans enrich missing release types from
    MusicBrainz release-group IDs, or unique artist/title matches. Missing edition
    artwork uses the Cover Art Archive (exact release first, then other releases
    in its group), other local editions, or a corroborated digital tracklist match.

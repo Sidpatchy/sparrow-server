@@ -45,25 +45,23 @@ final class OnlineMetadata {
     void refresh(String scope, String id, java.util.function.Consumer<Progress> progress,
                  java.util.function.BiConsumer<String, Exception> issue) throws Exception {
         boolean all = scope == null;
-        var groups =
-                db.read(c ->
+        var groups = all
+                ? db.read(c ->
                         rows(
                                 c,
                                 """
-                                SELECT DISTINCT g.*,a.name AS artist FROM album_group g JOIN artist a ON a.id=g.artist_id
-                                JOIN edition e ON e.group_id=g.id WHERE
+                                SELECT DISTINCT g.*,a.name AS artist FROM album_group g JOIN catalog_artist a ON a.id=g.artist_id
+                                JOIN edition e ON e.group_id=g.id WHERE NOT EXISTS(
+                                    SELECT 1 FROM metadata_match m WHERE m.scope='release'
+                                    AND m.entity_id=g.id AND m.field='mbid') AND
                                 """
                                         + ACTIVE
-                                        + (all
-                                                ? " AND (g.release_types IS NULL OR"
-                                                        + " g.release_group_mbid IS NULL OR"
-                                                        + " a.musicbrainz_id IS NULL OR"
-                                                        + " g.release_type_source IS NULL OR"
-                                                        + " g.release_type_source<>'musicbrainz')"
-                                                : scope.equals("artist")
-                                                        ? " AND a.id=? AND a.musicbrainz_id IS NULL"
-                                                        : " AND e.id=?"),
-                                all ? new Object[0] : new Object[] {id}));
+                                        + " AND (g.release_types IS NULL OR"
+                                        + " g.release_group_mbid IS NULL OR"
+                                        + " a.musicbrainz_id IS NULL OR"
+                                        + " g.release_type_source IS NULL OR"
+                                        + " g.release_type_source<>'musicbrainz')"))
+                : List.<Map<String, Object>>of();
         String phase = "Checking release metadata";
         int checked = 0;
         progress.accept(new Progress(phase, "", 0, groups.size(), checked));
@@ -84,13 +82,15 @@ final class OnlineMetadata {
                         rows(
                                 c,
                                 """
-                                SELECT e.*,g.release_group_mbid,g.title FROM edition e JOIN album_group g ON g.id=e.group_id
+                                SELECT e.*,g.release_group_mbid,g.title FROM catalog_edition e JOIN catalog_group g ON g.id=e.group_id
                                 WHERE
                                 """
                                         + ACTIVE
                                         + (all
                                                 ? """
-                                                 AND NOT EXISTS(SELECT 1 FROM catalog_edition_art a WHERE a.edition_id=e.id)
+                                                  AND NOT EXISTS(SELECT 1 FROM catalog_edition_art a WHERE a.edition_id=e.id)
+                                                  AND NOT EXISTS(SELECT 1 FROM metadata_match m WHERE m.scope='edition'
+                                                      AND m.entity_id=e.id AND m.field='mbid' AND m.value='')
                                                 """
                                                 : scope.equals("edition")
                                                         ? " AND e.id=?"
@@ -118,13 +118,15 @@ final class OnlineMetadata {
                         rows(
                                 c,
                                 """
-                                SELECT DISTINCT a.* FROM artist a JOIN album_group g ON g.artist_id=a.id
+                                SELECT DISTINCT a.* FROM catalog_artist a JOIN catalog_group g ON g.artist_id=a.id
                                 JOIN edition e ON e.group_id=g.id WHERE
                                 """
                                         + ACTIVE
                                         + (all
                                                 ? """
-                                                 AND NOT EXISTS(SELECT 1 FROM catalog_artist_art x WHERE x.artist_id=a.id)
+                                                  AND NOT EXISTS(SELECT 1 FROM catalog_artist_art x WHERE x.artist_id=a.id)
+                                                  AND NOT EXISTS(SELECT 1 FROM metadata_match m WHERE m.scope='artist'
+                                                      AND m.entity_id=a.id AND m.field='mbid' AND m.value='')
                                                 """
                                                 : scope.equals("artist")
                                                         ? " AND a.id=?"
@@ -295,7 +297,7 @@ final class OnlineMetadata {
                     300,
                     "Other local edition · " + art.get("label"),
                     "Sparrow edition " + art.get("id"),
-                    new CoverArt((String) art.get("mime"), (byte[]) art.get("image")));
+                    new CoverArt((String) art.get("mime"), (byte[]) art.get("image")), choices);
             if (!choices) return;
         }
         if (found && !choices) return;
@@ -309,7 +311,7 @@ final class OnlineMetadata {
                 db.read(c ->
                         rows(
                                 c,
-                                "SELECT title FROM track WHERE edition_id=? AND available=1 ORDER"
+                                "SELECT title FROM catalog_track WHERE edition_id=? AND available=1 ORDER"
                                         + " BY disc,position,path",
                                 id));
         if (tracks.size() < 3) return;
@@ -336,7 +338,7 @@ final class OnlineMetadata {
                         rank++,
                         "Matching digital edition · Deezer",
                         "https://www.deezer.com/album/" + albumId,
-                        art);
+                        art, choices);
                 if (!choices || rank >= 405) return;
             }
         }
@@ -355,7 +357,7 @@ final class OnlineMetadata {
             if (thumbnail.isBlank()) thumbnail = image.path("image").asText();
             var art = image(thumbnail);
             if (art == null) continue;
-            store("edition", id, rank + index++, label, source, art);
+            store("edition", id, rank + index++, label, source, art, choices);
             found = true;
             if (!choices || index >= 5) break;
         }
@@ -374,7 +376,7 @@ final class OnlineMetadata {
                                 "/artist?fmt=json&limit=100&query="
                                         + enc("artist:\"" + escaped(name) + "\""));
             } catch (IOException e) {
-                deezerSearchPortrait(artist);
+                deezerSearchPortrait(artist, choices);
                 throw e;
             }
             var exact = new HashSet<String>();
@@ -385,12 +387,12 @@ final class OnlineMetadata {
                     if (found != null) exact.add(found);
                 }
             if (exact.size() != 1) {
-                if (exact.isEmpty()) deezerSearchPortrait(artist);
+                if (exact.isEmpty()) deezerSearchPortrait(artist, choices);
                 return;
             }
             mbid = exact.iterator().next();
             String found = mbid;
-            db.write(c -> {
+            if (!choices) db.write(c -> {
                 update(
                         c,
                         "UPDATE artist SET musicbrainz_id=coalesce(musicbrainz_id,?) WHERE id=?",
@@ -403,7 +405,7 @@ final class OnlineMetadata {
         try {
             result = mb.musicbrainz("/artist/" + mbid + "?fmt=json&inc=url-rels");
         } catch (IOException e) {
-            deezerSearchPortrait(artist);
+            deezerSearchPortrait(artist, choices);
             throw e;
         }
         var files = new LinkedHashSet<String>();
@@ -449,7 +451,7 @@ final class OnlineMetadata {
                                         + enc(file).replace("+", "%20")
                                         + "?width=800");
                 if (art != null) {
-                    store("artist", id, rank++, "Wikimedia Commons", source, art);
+                    store("artist", id, rank++, "Wikimedia Commons", source, art, choices);
                     if (!choices) return;
                 }
             } catch (IOException e) {
@@ -474,7 +476,7 @@ final class OnlineMetadata {
                                 100 + rank++,
                                 "fanart.tv",
                                 "https://fanart.tv/artist/" + mbid,
-                                art);
+                                art, choices);
                         if (!choices || rank >= 10) return;
                     }
                 }
@@ -490,7 +492,7 @@ final class OnlineMetadata {
                 if (!url.matches("https://[^/]+/image/ab676161[0-9a-f]+")) continue;
                 var art = image(url);
                 if (art != null) {
-                    store("artist", id, 200 + rank++, "Spotify artist photo", link, art);
+                    store("artist", id, 200 + rank++, "Spotify artist photo", link, art, choices);
                     if (!choices) return;
                 }
             } catch (IOException e) {
@@ -512,14 +514,14 @@ final class OnlineMetadata {
                         300 + rank++,
                         "Deezer artist photo",
                         "https://www.deezer.com/artist/" + dz,
-                        art);
+                        art, choices);
                 if (!choices) return;
             }
         }
-        if (rank == 0) deezerSearchPortrait(artist);
+        if (rank == 0) deezerSearchPortrait(artist, choices);
     }
 
-    private void deezerSearchPortrait(Map<String, Object> artist) throws Exception {
+    private void deezerSearchPortrait(Map<String, Object> artist, boolean choices) throws Exception {
         String name = (String) artist.get("name");
         String id = (String) artist.get("id");
         var candidates = json("https://api.deezer.com/search/artist?q=" + enc(name)).path("data");
@@ -549,7 +551,7 @@ final class OnlineMetadata {
                     400,
                     "Deezer artist photo · matched discography",
                     "https://www.deezer.com/artist/" + dz,
-                    art);
+                     art, choices);
     }
 
     private static boolean deezerPortrait(String url, JsonNode albums) {
@@ -564,7 +566,7 @@ final class OnlineMetadata {
     }
 
     private void store(
-            String scope, String entity, int rank, String label, String source, CoverArt art)
+             String scope, String entity, int rank, String label, String source, CoverArt art, boolean choices)
             throws Exception {
         art = art.thumbnail(1000);
         String id =
@@ -586,12 +588,12 @@ final class OnlineMetadata {
                             id,
                             scope,
                             entity,
-                            rank,
+                             choices ? 10000 + rank : rank,
                             label,
                             source,
                             saved.mime(),
                             saved.bytes());
-            if (changed > 0) MetadataEditor.changed(c);
+             if (changed > 0 && !choices) MetadataEditor.changed(c);
             return null;
         });
     }
