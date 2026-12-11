@@ -293,6 +293,7 @@ final class Server {
                                 "sparrowMetadataEditor",
                                 "sparrowMediaArtwork",
                                 "sparrowOnlineArtwork",
+                                "sparrowArtworkSources",
                                 "sparrowArtistMerge",
                                 "sparrowManagement",
                                 "sparrowScanReport",
@@ -592,12 +593,17 @@ final class Server {
                             MetadataEditor.requirePost(ctx);
                             String scope = param(ctx, "scope");
                             String id = param(ctx, "id");
+                            String bandcampUrl = param(ctx, "bandcampUrl");
+                            var bandcamp = ArtworkHttp.bandcamp(bandcampUrl, true);
+                            if (bandcampUrl != null && (bandcamp == null || !"edition".equals(scope)))
+                                throw new ApiError(10, "Enter a Bandcamp album or track page for this edition");
+                            boolean artworkOnly = "true".equals(param(ctx, "artworkOnly"));
                             if (scope != null) {
                                 if (!List.of("artist", "edition").contains(scope) || id == null)
                                     throw new ApiError(10, "Expected an artist or edition");
                                 db.read(c -> MetadataEditor.get(c, scope, id));
                             } else if (id != null) throw new ApiError(10, "Missing metadata scope");
-                            yield scanner.enrich(scope, id);
+                            yield scanner.enrich(scope, id, artworkOnly, bandcamp);
                         }
                         case "getSparrowMetadataSettings", "setSparrowMetadataSettings" -> {
                             accounts.requireRole(user, "admin");

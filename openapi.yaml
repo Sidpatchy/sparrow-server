@@ -4401,6 +4401,8 @@ paths:
                 properties:
                   scope: {type: string, enum: [artist, edition], description: Omit to refresh missing metadata across the library.}
                   id: {type: string, description: Artist or edition ID when scope is supplied.}
+                  artworkOnly: {type: boolean, description: Look for missing artwork without refreshing release metadata.}
+                  bandcampUrl: {type: string, description: Optional public Bandcamp album or track page to check for this edition.}
       responses:
         '200': {$ref: '#/components/responses/GetScanStatus'}
   /rest/getSparrowMetadataSettings:
@@ -10526,6 +10528,22 @@ components:
         phase: {type: string}
         operation: {type: string, enum: [scan, metadata]}
         metadataChecked: {type: integer, description: Total metadata and artwork items checked across all refresh phases.}
+        artworkSummary:
+          type: object
+          required: [found, needsChoice, noImage, unavailable]
+          properties:
+            found: {type: integer, minimum: 0}
+            needsChoice: {type: integer, minimum: 0}
+            noImage: {type: integer, minimum: 0}
+            unavailable: {type: integer, minimum: 0}
+        artworkLinks:
+          type: array
+          items:
+            type: object
+            required: [label, url]
+            properties:
+              label: {type: string}
+              url: {type: string}
         startedAt: {type: integer}
         finishedAt: {type: integer}
         updatedAt: {type: integer}

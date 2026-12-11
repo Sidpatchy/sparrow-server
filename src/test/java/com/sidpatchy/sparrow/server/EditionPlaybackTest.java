@@ -1384,6 +1384,120 @@ class EditionPlaybackTest {
     }
 
     @Test
+    void artworkSearchUsesVerifiedAliasesAndKeepsChoicesWhenAProviderFails() throws Exception {
+        Path folder = Files.createDirectory(root.resolve("artwork-sources"));
+        Path track = folder.resolve("track.flac");
+        tagged(track, 1, 1, "Our track");
+        byte[] media = Files.readAllBytes(track);
+        String edition = EditionImporter.scan(db, folder, null);
+        var album = api("alice", "getAlbum", "id=" + edition).path("album");
+        String primary = album.path("artistId").asText();
+        String group = album.path("sparrowAlbumGroupId").asText();
+        String title = album.path("name").asText();
+        String slug = title.toLowerCase(java.util.Locale.ROOT).replace(' ', '-');
+        String alias = "artwork-alias";
+        String primaryMb = "aaaaaaaa-0000-4000-8000-000000000071";
+        String aliasMb = "aaaaaaaa-0000-4000-8000-000000000072";
+        String releaseMb = "aaaaaaaa-0000-4000-8000-000000000073";
+        String groupMb = "aaaaaaaa-0000-4000-8000-000000000074";
+        var provider = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        provider.createContext("/ws/2/", exchange -> {
+            var path = exchange.getRequestURI().getPath();
+            String body = "{}";
+            if (path.endsWith("/artist/" + aliasMb))
+                body = """
+                        {"relations":[{"url":{"resource":"https://fixture.bandcamp.com/"}}]}
+                        """;
+            if (path.endsWith("/release/" + releaseMb))
+                body = """
+                        {"relations":[{"url":{"resource":"https://www.discogs.com/release/12345"}}]}
+                        """;
+            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, bytes.length);
+            try (var output = exchange.getResponseBody()) { output.write(bytes); }
+        });
+        provider.start();
+        try {
+            db.write(c -> {
+                Database.update(c, "UPDATE artist SET musicbrainz_id=? WHERE id=?", primaryMb, primary);
+                Database.update(c, "INSERT INTO artist(id,name,musicbrainz_id) VALUES(?,?,?)", alias, "Fixture Alias", aliasMb);
+                Database.update(c, "INSERT INTO artist_merge(artist_id,primary_id) VALUES(?,?)", alias, primary);
+                Database.update(c, "UPDATE edition SET release_mbid=? WHERE id=?", releaseMb, edition);
+                Database.update(c, "UPDATE album_group SET release_group_mbid=? WHERE id=?", groupMb, group);
+                Database.update(c, "INSERT INTO server_setting(name,value) VALUES('provider.musicBrainzUrl',?)",
+                        "http://127.0.0.1:" + provider.getAddress().getPort() + "/ws/2");
+                Database.update(c, "INSERT INTO server_setting(name,value) VALUES('provider.fanartKey','')");
+                return null;
+            });
+            var image = new java.io.ByteArrayOutputStream();
+            var pixels = new java.awt.image.BufferedImage(24, 24, java.awt.image.BufferedImage.TYPE_INT_RGB);
+            javax.imageio.ImageIO.write(pixels, "png", image);
+            pixels.setRGB(0, 0, 0xffffff);
+            var bandcampImage = new java.io.ByteArrayOutputStream();
+            javax.imageio.ImageIO.write(pixels, "png", bandcampImage);
+            String bandcamp = "https://fixture.bandcamp.com/album/" + slug;
+            var search = new OnlineMetadata(db, (url, limit) -> {
+                if (url.startsWith("https://api.deezer.com/")) throw new javax.net.ssl.SSLHandshakeException("fixture");
+                if (url.equals("https://fixture.bandcamp.com/music"))
+                    return ("<html><body><a href='/album/" + slug + "'>Record</a></body></html>")
+                            .getBytes(StandardCharsets.UTF_8);
+                if (url.equals(bandcamp))
+                    return """
+                            <html><head><meta property='og:type' content='album'>
+                            <meta property='og:image' content='https://f4.bcbits.com/img/a123_5.png'>
+                            </head><body data-tralbum='{&quot;current&quot;:{&quot;title&quot;:&quot;%s&quot;},
+                            &quot;artist&quot;:&quot;Fixture Alias&quot;,
+                            &quot;trackinfo&quot;:[{&quot;title&quot;:&quot;Our track&quot;}]}'></body></html>
+                            """.formatted(title).getBytes(StandardCharsets.UTF_8);
+                if (url.endsWith("album-mb.php?i=" + groupMb))
+                    return """
+                            {"album":[{"idAlbum":"101","strMusicBrainzID":"%s",
+                            "strAlbumThumb":"https://r2.theaudiodb.com/images/media/album/thumb/fixture.png"}]}
+                            """.formatted(groupMb).getBytes(StandardCharsets.UTF_8);
+                if (url.endsWith("artist-mb.php?i=" + aliasMb))
+                    return """
+                            {"artists":[{"idArtist":"101","strMusicBrainzID":"%s",
+                            "strArtistThumb":"https://r2.theaudiodb.com/images/media/artist/thumb/fixture.png"}]}
+                            """.formatted(aliasMb).getBytes(StandardCharsets.UTF_8);
+                if (url.equals("https://f4.bcbits.com/img/a123_5.png")) return bandcampImage.toByteArray();
+                if (url.startsWith("https://r2.theaudiodb.com/") && url.endsWith("fixture.png")) return image.toByteArray();
+                return null;
+            });
+            var issues = new java.util.ArrayList<String>();
+            var links = new java.util.ArrayList<OnlineMetadata.SourceLink>();
+            var summary = new AtomicReference<OnlineMetadata.ArtworkSummary>();
+            search.refresh("edition", edition, true, null, progress -> {}, (path, e) -> issues.add(e.getMessage()),
+                    links::add, summary::set);
+            assertEquals(List.of("Deezer unavailable (TLS connection failed)"), issues);
+            assertEquals(List.of(new OnlineMetadata.SourceLink("Exact edition on Discogs",
+                    "https://www.discogs.com/release/12345")), links);
+            assertEquals(1, summary.get().needsChoice());
+            var updated = api("alice", "getAlbum", "id=" + edition).path("album");
+            assertEquals(releaseMb, updated.path("musicBrainzId").asText());
+            assertEquals(album.at("/song/0/id"), updated.at("/song/0/id"));
+            assertFalse(updated.has("coverArt"));
+            assertArrayEquals(media, Files.readAllBytes(track));
+
+            var options = api("alice", "getSparrowMetadata", "scope=edition&id=" + edition).at("/metadata/artworkOptions");
+            assertEquals(2, options.size(), options.toString());
+            assertEquals("Same release · TheAudioDB", options.at("/0/label").asText());
+            assertEquals("Artist’s official release page · Bandcamp", options.at("/1/label").asText());
+            search.refresh("edition", edition, true, ArtworkHttp.bandcamp(bandcamp, true), progress -> {},
+                    (path, e) -> fail(e), link -> {}, summary::set);
+            assertEquals(1, summary.get().needsChoice());
+            search.refresh("artist", primary, true, null, progress -> {}, (path, e) -> {}, link -> {}, summary::set);
+            var portrait = api("alice", "getSparrowMetadata", "scope=artist&id=" + primary).at("/metadata/artworkOptions/0");
+            assertEquals("TheAudioDB artist photo · Fixture Alias", portrait.path("label").asText());
+
+            assertEquals(10, settingsPost("alice", "refreshSparrowMetadata", "scope=edition&id=" + edition
+                    + "&bandcampUrl=" + Recognition.enc("https://fixture.bandcamp.com.not-bandcamp.invalid/album/record"))
+                    .at("/error/code").asInt());
+        } finally {
+            provider.stop(0);
+        }
+    }
+
+    @Test
     void onlineArtworkChoicesRemainAvailableAfterRescan() throws Exception {
         Path folder = Files.createDirectory(root.resolve("artwork"));
         tagged(folder.resolve("track.flac"), 1, 1, "Track");

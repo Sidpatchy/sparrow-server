@@ -1,5 +1,6 @@
 package com.sidpatchy.sparrow.server;
 
+import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -26,8 +27,10 @@ final class LibraryScan {
     private volatile int discovered, completed, unchanged, failed;
     private volatile int phaseCompleted, phaseTotal;
     private volatile int metadataChecked;
+    private volatile OnlineMetadata.ArtworkSummary artworkSummary;
     private final Map<Path, String> activeFiles = new ConcurrentHashMap<>();
     private final List<Issue> issues = new java.util.concurrent.CopyOnWriteArrayList<>();
+    private final Set<OnlineMetadata.SourceLink> artworkLinks = new java.util.concurrent.CopyOnWriteArraySet<>();
     record Issue(String phase, String path, String reason) {}
 
     LibraryScan(Database db) throws SQLException {
@@ -52,6 +55,10 @@ final class LibraryScan {
                 phaseTotal = report.path("phaseTotal").asInt();
                 for (var item : report.path("issues"))
                     issues.add(Responses.JSON.treeToValue(item, Issue.class));
+                for (var item : report.path("artworkLinks"))
+                    artworkLinks.add(Responses.JSON.treeToValue(item, OnlineMetadata.SourceLink.class));
+                if (report.hasNonNull("artworkSummary")) artworkSummary = Responses.JSON.treeToValue(
+                        report.get("artworkSummary"), OnlineMetadata.ArtworkSummary.class);
             } catch (IOException e) {
                 throw new SQLException("Cannot read last scan report", e);
             }
@@ -147,6 +154,14 @@ final class LibraryScan {
         result.put("phaseCompleted", phaseCompleted);
         result.put("phaseTotal", phaseTotal);
         result.put("issueCount", issues.size());
+        if (!artworkLinks.isEmpty())
+            result.put("artworkLinks", artworkLinks.stream()
+                    .map(link -> Map.of("label", link.label(), "url", link.url())).toList());
+        if (artworkSummary != null) {
+            var summary = artworkSummary;
+            result.put("artworkSummary", Map.of("found", summary.found(), "needsChoice", summary.needsChoice(),
+                    "noImage", summary.noImage(), "unavailable", summary.unavailable()));
+        }
         if (!issues.isEmpty()) result.put("error", issues.size() + " scan issues");
         return result;
     }
@@ -181,6 +196,8 @@ final class LibraryScan {
         discovered = completed = unchanged = failed = 0;
         phaseCompleted = phaseTotal = 0;
         issues.clear();
+        artworkLinks.clear();
+        artworkSummary = null;
         activeFiles.clear();
     }
 
@@ -200,7 +217,8 @@ final class LibraryScan {
         return scanning.get();
     }
 
-    synchronized Map<String, ?> enrich(String scope, String id) throws java.sql.SQLException {
+    synchronized Map<String, ?> enrich(String scope, String id, boolean artworkOnly, URI bandcamp)
+            throws java.sql.SQLException {
         if (!scanning.compareAndSet(false, true))
             throw new Server.ApiError(10, "A library scan or metadata refresh is already running");
         reset();
@@ -210,7 +228,8 @@ final class LibraryScan {
                 Thread.startVirtualThread(() -> db.background.run(() -> {
                     try {
                         saveReport();
-                        new OnlineMetadata(db).refresh(scope, id, this::metadataProgress, this::issue);
+                     new OnlineMetadata(db).refresh(scope, id, artworkOnly, bandcamp, this::metadataProgress,
+                             this::issue, artworkLinks::add, summary -> artworkSummary = summary);
                         phase = issues.isEmpty() ? "Completed" : "Completed with issues";
                     } catch (InterruptedException e) {
                         phase = "Interrupted";

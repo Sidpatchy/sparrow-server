@@ -183,7 +183,7 @@ class ImportIntegrationTest {
         assertEquals(0, new ProcessBuilder("ffmpeg", "-v", "error", "-f", "lavfi", "-i",
                 "sine=duration=1", "-metadata", "title=Song", "-metadata", "artist=Artist",
                 "-metadata", "album=Album", folder.resolve("01.flac").toString()).start().waitFor());
-        EditionImporter.scan(db, folder, null);
+        String edition = EditionImporter.scan(db, folder, null);
         var provider = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         var entered = new java.util.concurrent.CountDownLatch(1);
         var release = new java.util.concurrent.CountDownLatch(1);
@@ -198,8 +198,7 @@ class ImportIntegrationTest {
                     }
                     request.sendResponseHeaders(400, -1);
                 } else {
-                    // An incomplete artist result avoids external fallback lookups.
-                    byte[] json = "{\"count\":1,\"artists\":[]}".getBytes(StandardCharsets.UTF_8);
+                    byte[] json = "{}".getBytes(StandardCharsets.UTF_8);
                     request.sendResponseHeaders(200, json.length);
                     request.getResponseBody().write(json);
                 }
@@ -209,11 +208,17 @@ class ImportIntegrationTest {
         db.write(c -> {
             update(c, "INSERT INTO server_setting(name,value) VALUES('provider.musicBrainzUrl',?)",
                     "http://127.0.0.1:" + provider.getAddress().getPort());
+            // Keep this progress/persistence test offline after the release lookup failure.
+            update(c, "INSERT INTO metadata_match(scope,entity_id,field,value,source)"
+                    + " VALUES('edition',?,'mbid','','test')", edition);
+            update(c, "INSERT INTO metadata_match(scope,entity_id,field,value,source)"
+                    + " SELECT 'artist',g.artist_id,'mbid','','test' FROM album_group g"
+                    + " JOIN edition e ON e.group_id=g.id WHERE e.id=?", edition);
             return null;
         });
         var scan = new LibraryScan(db);
         try {
-            var started = Responses.JSON.valueToTree(scan.enrich(null, null)).path("scanStatus");
+            var started = Responses.JSON.valueToTree(scan.enrich(null, null, false, null)).path("scanStatus");
             assertTrue(started.path("scanning").asBoolean());
             assertEquals("metadata", started.path("operation").asText());
             assertTrue(entered.await(10, java.util.concurrent.TimeUnit.SECONDS));
@@ -231,7 +236,7 @@ class ImportIntegrationTest {
                 finished = Responses.JSON.valueToTree(scan.report()).path("scanStatus");
             }
             assertEquals("Completed with issues", finished.path("phase").asText());
-            assertEquals(3, finished.path("metadataChecked").asInt());
+            assertEquals(1, finished.path("metadataChecked").asInt());
             assertEquals(1, finished.path("issueCount").asInt());
             assertTrue(finished.at("/issues/0/reason").asText().contains("HTTP 400"));
             var restored = Responses.JSON.valueToTree(new LibraryScan(db).report()).path("scanStatus");
