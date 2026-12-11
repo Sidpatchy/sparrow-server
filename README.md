@@ -31,6 +31,16 @@ Connect a Subsonic client to `http://127.0.0.1:4040` using salted-token
 authentication. `SPARROW_HOST` and `SPARROW_PORT` override the loopback listener.
 Use HTTPS at a reverse proxy when serving other machines.
 
+For direct HTTPS without a reverse proxy, set `SPARROW_TLS_KEYSTORE` to a
+PKCS#12 keystore containing the server certificate and private key, and
+`SPARROW_TLS_KEYSTORE_PASSWORD_FILE` to a private file containing the keystore
+password on one line. The configured port then serves HTTPS. Set
+`SPARROW_TLS_ALLOW_HTTP=true` to also accept existing HTTP clients on the same
+port, for example when a trusted private-network proxy still uses HTTP.
+For a private CA or self-signed certificate, trust the issuing certificate on
+each client and include the server's DNS name or IP address in the certificate
+subject alternative names.
+
 `SPARROW_USERS` bootstraps missing accounts; the alphabetically first username on
 a fresh database becomes administrator. Password changes, accounts, and roles
 persist in SQL. Later startups can omit `SPARROW_USERS`. Removing an environment

@@ -55,6 +55,10 @@ final class Server {
     }
 
     Javalin start(String host, int port) {
+        return start(host, port, TlsConfig.configured(System.getenv()));
+    }
+
+    Javalin start(String host, int port, TlsConfig tls) {
         boolean startupScan;
         try {
             startupScan = ScanSettings.get(db).scanOnStart();
@@ -86,6 +90,7 @@ final class Server {
         });
         var app = Javalin.create(
                         config -> {
+                            if (tls != null) tls.configure(config.jetty, host, port);
                             String playerDirectory = System.getenv("SPARROW_PLAYER_DIR");
                             if (playerDirectory != null && !playerDirectory.isBlank()) {
                                 config.routes.before("/", ctx -> {
