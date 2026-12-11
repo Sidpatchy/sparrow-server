@@ -64,7 +64,7 @@ final class Hls implements AutoCloseable {
                         new Stream(user, directory, System.currentTimeMillis() + 7_200_000L));
                 ids.add(token);
                 var process =
-                        Audio.ffmpeg(
+                        Audio.ffmpegForPlayback(
                                 path,
                                 "-c:a",
                                 "aac",

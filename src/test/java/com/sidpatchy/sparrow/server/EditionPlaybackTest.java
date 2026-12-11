@@ -544,6 +544,76 @@ class EditionPlaybackTest {
     }
 
     @Test
+    void importsMixedDiscDatesAndKeepsAnEstablishedEditionYear() throws Exception {
+        Path folder = Files.createDirectory(root.resolve("mixed-dates"));
+        Path first = folder.resolve("disc-one.flac"), second = folder.resolve("disc-two.flac");
+        tagged(first, 1, 1, "First disc");
+        tagged(second, 2, 1, "Second disc");
+        var file = AudioFileIO.read(second.toFile());
+        file.getTag().setField(FieldKey.YEAR, "2015");
+        ((FlacTag) file.getTag()).setField("ORIGINALDATE", "1975");
+        file.commit();
+        byte[] original = Files.readAllBytes(second);
+
+        String edition = EditionImporter.scan(db, folder, null);
+        var album = api("alice", "getAlbum", "id=" + edition).path("album");
+        assertEquals(2, album.path("song").size());
+        assertFalse(album.has("year"));
+        assertEquals(2, album.at("/song/1/discNumber").asInt());
+        db.write(c -> {
+            Database.update(c, "UPDATE edition SET edition_year=2024 WHERE id=?", edition);
+            return null;
+        });
+        assertEquals(edition, EditionImporter.scan(db, folder, null));
+        var rescanned = api("alice", "getAlbum", "id=" + edition).path("album");
+        assertEquals(2024, rescanned.path("year").asInt());
+        assertEquals(album.at("/song/0/id"), rescanned.at("/song/0/id"));
+        assertEquals(album.at("/song/1/id"), rescanned.at("/song/1/id"));
+        assertArrayEquals(original, Files.readAllBytes(second));
+    }
+
+    @Test
+    void recoversPlayableAudioWithoutTrustingItsPartialHash() throws Exception {
+        Path folder = Files.createDirectory(root.resolve("recoverable-packet"));
+        Path good = folder.resolve("01.flac"), damaged = folder.resolve("02.flac");
+        tagged(good, 1, 1, "Intact track");
+        assertEquals(0, new ProcessBuilder("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                "sine=sample_rate=44100:duration=3", "-metadata", "artist=Aphrodite's Child",
+                "-metadata", "album=666", "-metadata", "title=Recoverable track", "-metadata", "track=2",
+                damaged.toString()).start().waitFor());
+        var probe = new ProcessBuilder("ffprobe", "-v", "error", "-select_streams", "a:0",
+                "-show_packets", "-show_entries", "packet=pos", "-of", "json", damaged.toString()).start();
+        var packets = Responses.JSON.readTree(Audio.output(probe)).path("packets");
+        byte[] media = Files.readAllBytes(damaged);
+        int packetPosition = packets.get(packets.size() / 2).path("pos").asInt();
+        assertTrue(packetPosition > 0);
+        media[packetPosition] ^= (byte) 0xff;
+        Files.write(damaged, media);
+        assertThrows(java.io.IOException.class, () -> Audio.analyze(damaged));
+
+        var warnings = new java.util.ArrayList<Path>();
+        String edition = EditionImporter.scan(db, folder, null, null, false, Recognition.configured(db),
+                false, path -> {}, (path, warning) -> warnings.add(path));
+        assertEquals(List.of(damaged), warnings);
+        var tracks = db.read(c -> Database.rows(c, """
+                SELECT id,position,audio_hash,sonic_features FROM track WHERE edition_id=? AND available=1
+                ORDER BY position
+                """, edition));
+        assertEquals(2, tracks.size());
+        assertNotNull(tracks.getFirst().get("audio_hash"));
+        assertNull(tracks.getLast().get("audio_hash"));
+        assertNull(tracks.getLast().get("sonic_features"));
+        String id = (String) tracks.getLast().get("id");
+        var encoded = client.send(HttpRequest.newBuilder(uri("alice", "stream", "format=mp3&id=" + id))
+                .build(), HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals("audio/mpeg", encoded.headers().firstValue("content-type").orElseThrow());
+        assertTrue(encoded.body().length > 1024);
+        assertEquals(edition, EditionImporter.scan(db, folder, null));
+        assertEquals(id, api("alice", "getAlbum", "id=" + edition).at("/album/song/1/id").asText());
+        assertArrayEquals(media, Files.readAllBytes(damaged));
+    }
+
+    @Test
     void looksUpAndCachesLyricsWithoutChangingTheLocalCatalog() throws Exception {
         Path folder = Files.createDirectory(root.resolve("lyrics"));
         var titles = List.of("Timed", "Plain", "Instrumental", "Unlisted", "Unavailable");

@@ -14,6 +14,14 @@ import java.util.List;
 /** Version 1: native-rate, native-channel-order signed 32-bit little-endian PCM. */
 record Audio(String hash, String features) {
     static Audio analyze(Path file) throws Exception {
+        return analyze(file, true);
+    }
+
+    static Audio analyzeForImport(Path file) throws Exception {
+        return analyze(file, false);
+    }
+
+    private static Audio analyze(Path file, boolean strict) throws Exception {
         BackgroundWork.checkpoint();
         var probe = BackgroundWork.audioTool(List.of("ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe",
                 "-select_streams", "a:0", "-show_entries", "stream=sample_rate,channels,channel_layout",
@@ -35,7 +43,7 @@ record Audio(String hash, String features) {
         double[] filter = new double[4], energy = new double[5];
         long frames = 0;
         BackgroundWork.checkpoint();
-        var process = ffmpegBuilder(file, "-c:a", "pcm_s32le", "-f", "s32le", "pipe:1").start();
+        var process = ffmpegBuilder(file, strict, "-c:a", "pcm_s32le", "-f", "s32le", "pipe:1").start();
         var diagnostic = new java.io.ByteArrayOutputStream();
         Thread stderr = Thread.startVirtualThread(() -> {
             try (var input = process.getErrorStream()) {
@@ -73,6 +81,8 @@ record Audio(String hash, String features) {
             if (exit != 0 || frames == 0)
                 throw new IOException("Cannot decode " + file + ": "
                         + diagnostic.toString(StandardCharsets.UTF_8).strip());
+            // Recovered audio can play, but partial PCM is not a recording identity.
+            if (!strict && diagnostic.size() != 0) return new Audio(null, null);
         } finally {
             process.destroyForcibly();
         }
@@ -84,11 +94,17 @@ record Audio(String hash, String features) {
     }
 
     static Process ffmpeg(Path path, String... output) throws IOException {
-        return ffmpegBuilder(path, output).redirectError(ProcessBuilder.Redirect.INHERIT).start();
+        return ffmpegBuilder(path, true, output).redirectError(ProcessBuilder.Redirect.INHERIT).start();
     }
 
-    private static ProcessBuilder ffmpegBuilder(Path path, String... output) {
-        var args = new ArrayList<>(List.of("ffmpeg", "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist",
+    static Process ffmpegForPlayback(Path path, String... output) throws IOException {
+        return ffmpegBuilder(path, false, output).redirectError(ProcessBuilder.Redirect.INHERIT).start();
+    }
+
+    private static ProcessBuilder ffmpegBuilder(Path path, boolean strict, String... output) {
+        var args = new ArrayList<>(List.of("ffmpeg", "-nostdin", "-v", "error"));
+        if (strict) args.add("-xerror");
+        args.addAll(List.of("-protocol_whitelist",
                 "file,pipe", "-i", path.toString(), "-map", "0:a:0", "-map_metadata", "-1"));
         args.addAll(List.of(output));
         return BackgroundWork.audioTool(args);

@@ -428,7 +428,8 @@ final class LibraryScan {
                 Database.update(c, "DELETE FROM scan_checkpoint WHERE folder=?", folder.toString());
                 return null;
             });
-            EditionImporter.scan(db, folder, null, null, false, provider, false, path -> progress(folder, path));
+            EditionImporter.scan(db, folder, null, null, false, provider, false,
+                    path -> progress(folder, path), (path, warning) -> issue(path.toString(), warning));
             if (signature.equals(fingerprint(folder))) {
                 BackgroundWork.checkpoint();
                 db.write(c -> {

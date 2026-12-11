@@ -46,7 +46,7 @@ final class DownloadEncodes {
             try {
                 Path destination = file;
                 var process = priority.call(() ->
-                        Audio.ffmpeg(
+                        Audio.ffmpegForPlayback(
                                 source,
                                 "-ac",
                                 "2",

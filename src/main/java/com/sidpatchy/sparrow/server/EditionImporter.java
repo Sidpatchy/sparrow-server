@@ -43,7 +43,11 @@ final class EditionImporter {
             int seconds,
             Integer samplingRate,
             Integer bitDepth,
-            Integer bitRate) {}
+            Integer bitRate) {
+        String recognitionKey() {
+            return audio.hash() == null ? "file:" + hash : audio.hash();
+        }
+    }
 
     record LocalTags(String title, String artist, String albumArtist, String album,
                      Integer year, Integer originalYear, Integer disc, Integer position) {}
@@ -89,13 +93,16 @@ final class EditionImporter {
             boolean identify,
             Recognition provider)
             throws Exception {
-        return scan(database, directory, label, relocatedEdition, identify, provider, true, path -> {});
+        return scan(database, directory, label, relocatedEdition, identify, provider, true, path -> {},
+                (path, warning) -> org.slf4j.LoggerFactory.getLogger(EditionImporter.class)
+                        .warn("{}: {}", path, warning.getMessage()));
     }
 
     static String scan(
             Database database, Path directory, String label, String relocatedEdition,
             boolean identify, Recognition provider, boolean waveforms,
-            java.util.function.Consumer<Path> progress)
+            java.util.function.Consumer<Path> progress,
+            java.util.function.BiConsumer<Path, Exception> warning)
             throws Exception {
         Path folder = directory.toRealPath();
         if (!Files.isDirectory(folder))
@@ -279,6 +286,10 @@ final class EditionImporter {
                             System.currentTimeMillis());
                     return edition;
                 });
+        for (var song : songs)
+            if (song.audio().hash() == null)
+                warning.accept(song.path(), new java.io.IOException(
+                        "Track imported; decoder recovered audio with errors. Acoustic analysis skipped."));
         if (waveforms) Waveforms.backfill(database, scanned);
         return scanned;
     }
@@ -342,7 +353,7 @@ final class EditionImporter {
                                 hash));
         Audio audio =
                 cached.isEmpty()
-                        ? Audio.analyze(path)
+                        ? Audio.analyzeForImport(path)
                         : new Audio(
                                 (String) cached.getFirst().get("audio_hash"),
                                 (String) cached.getFirst().get("sonic_features"));
@@ -460,8 +471,11 @@ final class EditionImporter {
         String album = shared(songs, Song::album, "album");
         String release = shared(songs, Song::releaseId, "release ID");
         String groupMbid = shared(songs, Song::groupId, "release group ID");
-        Integer originalYear = shared(songs, Song::originalYear, "original year");
-        Integer year = shared(songs, Song::year, "year");
+        // Dates can vary by disc or recording without changing the release's identity.
+        var originalYears = songs.stream().map(Song::originalYear).filter(Objects::nonNull).distinct().toList();
+        var years = songs.stream().map(Song::year).filter(Objects::nonNull).distinct().toList();
+        Integer originalYear = originalYears.size() == 1 ? originalYears.getFirst() : null;
+        Integer year = years.size() == 1 ? years.getFirst() : null;
         String edition;
         if (existing.isEmpty()) {
             String group =
@@ -526,9 +540,11 @@ final class EditionImporter {
                     existing.getFirst().get("group_id"));
             update(
                     db,
-                    "UPDATE edition SET label=coalesce(?,label), edition_year=?, release_mbid=?"
+                    "UPDATE edition SET label=coalesce(?,label),"
+                            + " edition_year=CASE WHEN ?=1 THEN edition_year ELSE ? END, release_mbid=?"
                             + " WHERE id=?",
                     label,
+                    years.size() > 1 ? 1 : 0,
                     year,
                     release,
                     edition);
@@ -602,7 +618,7 @@ final class EditionImporter {
                         .filter(row -> row.containsKey("audio_hash"))
                         .collect(Collectors.groupingBy(row -> row.get("audio_hash")));
         var counts =
-                songs.stream()
+                songs.stream().filter(song -> song.audio().hash() != null)
                         .collect(
                                 Collectors.groupingBy(
                                         s -> s.audio().hash(), Collectors.counting()));
@@ -627,7 +643,7 @@ final class EditionImporter {
                     && !currentPaths.contains(candidates.getFirst().get("path"))) {
                 match = Optional.of(candidates.getFirst());
             }
-            if (match.isEmpty() && counts.get(song.audio().hash()) == 1L) {
+            if (match.isEmpty() && counts.getOrDefault(song.audio().hash(), 0L) == 1L) {
                 if (candidates.size() == 1) match = Optional.of(candidates.getFirst());
                 else if (audioMatches.size() == 1) match = Optional.of(audioMatches.getFirst());
             }

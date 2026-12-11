@@ -295,7 +295,7 @@ final class Transcoding {
     static void pipe(Context ctx, Path path, String mime, List<String> options, BackgroundWork priority,
                      TransferGovernor transfers)
             throws java.io.IOException {
-        var process = Audio.ffmpeg(path, options.toArray(String[]::new));
+        var process = Audio.ffmpegForPlayback(path, options.toArray(String[]::new));
         var stream = new java.io.FilterInputStream(process.getInputStream()) {
                             @Override
                             public void close() throws java.io.IOException {

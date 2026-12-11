@@ -110,7 +110,7 @@ final class Recognition {
         if (matches.size() == 1) return accept(evidence,matches.getFirst(),songs,fingerprints,explicit);
         if (key != null && !key.isBlank() && !explicit) {
             for (Song s : songs) {
-                if (s.recordingId() != null || s.seconds() < 10) continue;
+                if (s.audio().hash() == null || s.recordingId() != null || s.seconds() < 10) continue;
                 String fp = Audio.output(Audio.ffmpeg(s.path(), "-t", "120", "-ac", "2", "-f", "chromaprint", "pipe:1"));
                 var result = request(acoustid, "client=" + enc(key) + "&meta=recordings&duration=" + s.seconds()
                         + "&fingerprint=" + enc(fp));
@@ -119,12 +119,12 @@ final class Recognition {
                 for (var hit : result.path("results")) if (hit.path("score").asDouble() >= .9) {
                     for (var recording : hit.path("recordings")) recordings.add(recording.path("id").asText());
                 }
-                if (recordings.size() == 1) fingerprints.put(s.audio().hash(), recordings.iterator().next());
+                if (recordings.size() == 1) fingerprints.put(s.recognitionKey(), recordings.iterator().next());
             }
         }
         if (!explicit && matches.isEmpty()) {
             for (Song song : songs) {
-                String recording = fingerprints.path(song.audio().hash()).asText(song.recordingId());
+                String recording = fingerprints.path(song.recognitionKey()).asText(song.recordingId());
                 if (recording == null) continue;
                 var result = request(mb + "/release?fmt=json&limit=8&recording=" + enc(recording), null);
                 if (result.path("release-count").asInt() <= 8 && !result.path("releases").isEmpty()) {
@@ -167,7 +167,7 @@ final class Recognition {
         var recordings = new HashMap<String,Set<String>>();
         for (int i=0; i<slots.size(); i++) {
             String id = slots.get(i).track().path("recording").path("id").asText();
-            recordings.computeIfAbsent(songs.get(i).audio().hash(),k -> new HashSet<>()).add(id);
+            recordings.computeIfAbsent(songs.get(i).recognitionKey(),k -> new HashSet<>()).add(id);
         }
         recordings.forEach((hash,ids) -> {
             if (ids.size() == 1 && !ids.contains("")) fingerprints.put(hash,ids.iterator().next());
@@ -197,7 +197,7 @@ final class Recognition {
         }
         var found = new ArrayList<Slot>();
         for (var song : songs) {
-            String recording = fingerprints.path(song.audio().hash()).asText(song.recordingId());
+            String recording = fingerprints.path(song.recognitionKey()).asText(song.recordingId());
             var matches = slots.stream().filter(slot -> {
                 var t = slot.track();
                 if (song.releaseTrackId() != null && !song.releaseTrackId().equals(t.path("id").asText())) return false;
@@ -226,7 +226,7 @@ final class Recognition {
             boolean matched = !slots.isEmpty();
             var t = matched ? slots.get(i).track() : Responses.JSON.createObjectNode();
             var g = release.path("release-group");
-            String recording = fps.path(s.audio().hash()).asText(s.recordingId());
+            String recording = fps.path(s.recognitionKey()).asText(s.recordingId());
             result.add(new Song(s.path(), s.hash(), s.audio(), s.bytes(), s.suffix(), t.path("title").asText(s.title()),
                     credit(t, s.artist()), matched ? credit(release, s.albumArtist()) : s.albumArtist(),
                     matched ? g.path("title").asText(release.path("title").asText(s.album())) : s.album(),
