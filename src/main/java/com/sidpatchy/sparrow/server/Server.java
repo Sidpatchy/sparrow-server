@@ -30,6 +30,7 @@ final class Server {
     private final Podcasts podcasts;
     private final CatalogSearch search;
     private final ArtworkVariants artwork = new ArtworkVariants();
+    private final MediaArtwork mediaArtwork = new MediaArtwork();
     private final PlexAdmin plexAdmin;
 
     Server(Database db, Map<String, String> users) throws Exception {
@@ -146,6 +147,8 @@ final class Server {
                                     "/share/{share}/{track}",
                                      ctx -> Community.publicShare(db, ctx, true, transfers));
                             config.routes.get("/rest/hls/{token}/{file}", hls::segment);
+                            config.routes.get(
+                                    "/rest/media-artwork/{token}", ctx -> mediaArtwork.serve(db, artwork, ctx));
                             config.routes.get("/auth/oidc/status", ctx -> oidcRoute(ctx, "status"));
                             config.routes.get("/auth/oidc/login", ctx -> oidcRoute(ctx, "login"));
                             config.routes.get(
@@ -288,6 +291,7 @@ final class Server {
                                 "sparrowDiagnostics",
                                 "sparrowMetadata",
                                 "sparrowMetadataEditor",
+                                "sparrowMediaArtwork",
                                 "sparrowOnlineArtwork",
                                 "sparrowArtistMerge",
                                 "sparrowManagement",
@@ -392,6 +396,12 @@ final class Server {
             Map<String, ?> result =
                     switch (method) {
                         case "ping" -> Map.of();
+                        case "createSparrowMediaArtwork" -> {
+                            if (!ctx.method().name().equals("POST"))
+                                throw new ApiError(10, "Use POST to request media artwork");
+                            ctx.header("Cache-Control", "private, no-store");
+                            yield Map.of("mediaArtwork", Map.of("token", mediaArtwork.issue(required(ctx, "id"))));
+                        }
                         case "getSparrowTransferStatus" -> {
                             accounts.requireRole(user, "admin");
                             yield Map.of("transferStatus", transfers.status());

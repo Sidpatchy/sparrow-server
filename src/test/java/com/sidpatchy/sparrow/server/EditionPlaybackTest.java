@@ -169,6 +169,45 @@ class EditionPlaybackTest {
     }
 
     @Test
+    void mediaArtworkRequiresAuthenticationToIssueAndServesOnlyTheRequestedThumbnail()
+            throws Exception {
+        Path folder = Files.createDirectory(root.resolve("media-artwork"));
+        tagged(folder.resolve("track.flac"), 1, 1, "Opening");
+        var image = new java.awt.image.BufferedImage(640, 320, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        javax.imageio.ImageIO.write(image, "png", folder.resolve("cover.png").toFile());
+        String edition = EditionImporter.scan(db, folder, null);
+        String cover = api("alice", "getAlbum", "id=" + edition).at("/album/coverArt").asText();
+        String method = "createSparrowMediaArtwork";
+
+        var denied = sessionBody(sessionRequest(method, null, "same-origin", "id=" + cover));
+        assertEquals("failed", denied.path("status").asText());
+        assertTrue(denied.at("/mediaArtwork/token").isMissingNode());
+        var session = sessionRequest("createSparrowSession", null, "same-origin", "u=alice&p=first");
+        String cookie = session.headers().firstValue("Set-Cookie").orElseThrow().split(";", 2)[0];
+        var issued = sessionRequest(method, cookie, "same-origin", "sessionUser=alice&id=" + cover);
+        assertEquals("private, no-store", issued.headers().firstValue("Cache-Control").orElseThrow());
+        String token = sessionBody(issued).at("/mediaArtwork/token").asText();
+        assertFalse(token.isEmpty());
+
+        URI mediaArtwork = uri("alice", "ping", "").resolve("/rest/media-artwork/" + token);
+        var artworkResponse = client.send(
+                HttpRequest.newBuilder(mediaArtwork).build(), HttpResponse.BodyHandlers.ofByteArray());
+        var coverResponse = client.send(
+                HttpRequest.newBuilder(uri("alice", "getCoverArt", "id=" + cover + "&size=320")).build(),
+                HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals(200, artworkResponse.statusCode());
+        assertEquals("image/jpeg", artworkResponse.headers().firstValue("Content-Type").orElseThrow());
+        assertEquals("private, no-store", artworkResponse.headers().firstValue("Cache-Control").orElseThrow());
+        assertArrayEquals(coverResponse.body(), artworkResponse.body());
+        assertArrayEquals(artworkResponse.body(), client.send(
+                HttpRequest.newBuilder(URI.create(mediaArtwork + "?id=unrelated&size=0")).build(),
+                HttpResponse.BodyHandlers.ofByteArray()).body());
+        assertEquals(404, client.send(
+                HttpRequest.newBuilder(URI.create(mediaArtwork + "-invalid")).build(),
+                HttpResponse.BodyHandlers.discarding()).statusCode());
+    }
+
+    @Test
     void fiveEditionsOneDiscographyAndIndependentPreferences() throws Exception {
         String preferred = null;
         for (int i = 0; i < 5; i++) {
