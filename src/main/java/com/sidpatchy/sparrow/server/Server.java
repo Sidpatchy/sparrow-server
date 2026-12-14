@@ -315,6 +315,7 @@ final class Server {
                     extensions.add(Map.of("name", "sparrowSonicDiscovery", "versions", List.of(1)));
                     extensions.add(Map.of("name", "sparrowCustomRadio", "versions", List.of(1)));
                     extensions.add(Map.of("name", "sparrowRadioPresets", "versions", List.of(1)));
+                    extensions.add(Map.of("name", "sparrowPersonalMixes", "versions", List.of(1)));
                     extensions.add(Map.of("name", "sparrowSonicAnalysis", "versions", List.of(1)));
                 }
                 if (accounts.oidc() != null)
@@ -467,6 +468,7 @@ final class Server {
                             yield sonicBackfill.failures(integer(ctx, "size", 100, 1, 500),
                                     integer(ctx, "offset", 0, 0, Integer.MAX_VALUE));
                         }
+                        case "getSparrowHomeAlbums" -> db.read(c -> SonicRadio.homeAlbums(c, user));
                         case "startSparrowRadio", "continueSparrowRadio" ->
                                 SonicRadio.handle(db, user, ctx, method.startsWith("continue"));
                         case "reportSparrowListeningEvents" -> TasteProfile.report(db, user, ctx);
@@ -632,8 +634,8 @@ final class Server {
                             if (defaults || !target.equals(user))
                                 accounts.requireRole(user, "admin");
                             yield method.startsWith("set")
-                                    ? PlayerPreferences.setPreferences(db, ctx, target, defaults)
-                                    : PlayerPreferences.preferences(db, target, defaults);
+                                    ? PlayerPreferences.setPreferences(db, ctx, target, defaults, user.equals(target))
+                                    : PlayerPreferences.preferences(db, target, defaults, user.equals(target));
                         }
                         case "getSparrowRecentPlays" ->
                                 db.read(c ->
@@ -787,7 +789,7 @@ final class Server {
                                                 "playlists",
                                                 Map.of(
                                                         "playlist",
-                                                        Playlists.list(
+                                                        Playlists.summaries(
                                                                 c, user, param(ctx, "username")))));
                         case "getPlaylist" ->
                                 db.read(c ->

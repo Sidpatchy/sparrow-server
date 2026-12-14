@@ -895,6 +895,7 @@ class EditionPlaybackTest {
         assertEquals(200, shared.statusCode());
         assertTrue(shared.body().startsWith("#EXTM3U"));
         api("alice", "deleteShare", "id=" + share.get("id").asText());
+        assertTrue(api("alice", "getPlaylists", "").at("/playlists/playlist/0/sparrowCovers").isArray());
         api("alice", "deletePlaylist", "id=" + list);
         assertEquals(0, api("alice", "getPlaylists", "").at("/playlists/playlist").size());
         assertTrue(api("alice", "getScanStatus", "").at("/scanStatus/count").asInt() >= 2);
@@ -1190,6 +1191,11 @@ class EditionPlaybackTest {
                         .at("/preferences/backgroundSaturation")
                         .asText());
         settingsPost("bob", "setSparrowPlayerPreferences", "preference=backgroundSaturation%3D85");
+        String personal = "preference=personalMixes%3D%7B%22pinned%22%3A%5B%22comfort%22%5D%7D";
+        assertEquals("{\"pinned\":[\"comfort\"]}", settingsPost("bob", "setSparrowPlayerPreferences", personal)
+                .at("/preferences/personalMixes").asText());
+        assertTrue(api("alice", "getSparrowPlayerPreferences", "username=bob").at("/preferences/personalMixes").isMissingNode());
+        assertEquals(10, settingsPost("alice", "setSparrowPlayerPreferences", "defaults=true&" + personal).at("/error/code").asInt());
         settingsPost(
                 "alice",
                 "setSparrowPlayerPreferences",

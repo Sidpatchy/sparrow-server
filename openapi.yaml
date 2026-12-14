@@ -3665,6 +3665,26 @@ paths:
       description: Earlier scrobbles and late reports cannot repopulate this profile. Existing listening history, explicit ratings and station revisions are preserved.
       responses:
         '200': {$ref: '#/components/responses/SparrowTasteProfile'}
+  /rest/getSparrowHomeAlbums:
+    get:
+      tags: [Music]
+      operationId: getSparrowHomeAlbums
+      summary: Daily album selections from listener history, grouped across editions.
+      responses:
+        '200': {$ref: '#/components/responses/SparrowHomeAlbums'}
+    post:
+      tags: [Music]
+      operationId: getSparrowHomeAlbumsPost
+      summary: Daily album selections (form POST).
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              allOf:
+              - {$ref: '#/components/schemas/FormAuthentication'}
+              - {$ref: '#/components/schemas/FormOptions'}
+      responses:
+        '200': {$ref: '#/components/responses/SparrowHomeAlbums'}
   /rest/startSparrowRadio:
     post:
       tags: [Music]
@@ -3682,6 +3702,12 @@ paths:
                 requestId: {type: string, maxLength: 128}
                 seedId: {type: string}
                 artistSeedId: {type: string, description: 'Artist seed instead of seedId. Requires sparrowCustomRadio.'}
+                prepare: {type: boolean, description: 'Read-only selection; empty stationId and revision zero. Requires sparrowPersonalMixes.'}
+                preset: {type: string, enum: [repeat, rediscover, deepCuts, comfort, release, unwind, focus, pool]}
+                referenceTrackIds: {type: string, description: JSON array of up to 12 example track IDs.}
+                excludedTrackIds: {type: string, description: JSON array of up to 128 tracks to exclude for this station.}
+                feedbackTrackId: {type: string}
+                feedbackDirection: {type: integer, enum: [-1, 1]}
                 variety: {type: integer, minimum: 0, maximum: 2, default: 1, description: 'Close, balanced, or exploratory matching.'}
                 artistGap: {type: integer, minimum: 0, maximum: 8, default: 0, description: 'Avoid repeating an artist within this many tracks when alternatives are available.'}
                 count: {type: integer, minimum: 1, maximum: 500, default: 25}
@@ -8449,6 +8475,31 @@ components:
                                   properties:
                                     name: {type: string}
                                     share: {type: number, minimum: 0, maximum: 1}
+    SparrowHomeAlbums:
+      description: Up to 36 editions per selection.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [subsonic-response]
+            properties:
+              subsonic-response:
+                oneOf:
+                - {$ref: '#/components/schemas/Failure'}
+                - allOf:
+                  - {$ref: '#/components/schemas/Success'}
+                  - type: object
+                    required: [homeAlbums]
+                    properties:
+                      homeAlbums:
+                        type: object
+                        properties:
+                          anchor: {$ref: '#/components/schemas/Album'}
+                          shelves:
+                            type: object
+                            additionalProperties:
+                              type: array
+                              items: {$ref: '#/components/schemas/Album'}
     SparrowSonicRadio:
       description: Ordered radio batch; repeated request IDs return the same still-available entries.
       content:
@@ -9494,6 +9545,7 @@ components:
       type: object
       required: [id, name, owner, created, changed, songCount, duration]
       properties:
+        sparrowCovers: {type: array, maxItems: 4, items: {type: string}}
         id:
           type: string
           xml: {attribute: true}

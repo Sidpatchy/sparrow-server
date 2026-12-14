@@ -143,6 +143,16 @@ class SonicIntegrationTest {
             assertFalse(ok(server, "getSparrowSonicAnalysis", false, Map.of("id", seed)).at("/sonicAnalysis/complete").asBoolean());
 
             var start = Map.of("requestId", "seedless", "count", "2");
+            var before = db.read(c -> rows(c, "SELECT * FROM sonic_station"));
+            var comfort = ok(server, "startSparrowRadio", true, Map.of("requestId", "prepare", "prepare", "true",
+                    "preset", "comfort", "referenceTrackIds", PlexImport.json(List.of(seed, end)),
+                    "excludedTrackIds", PlexImport.json(List.of(end)))).path("sonicRadio");
+            assertEquals(seed, comfort.at("/entry/0/id").asText());
+            comfort.path("entry").forEach(track -> assertNotEquals(end, track.path("id").asText()));
+            assertEquals("", comfort.path("stationId").asText());
+            assertEquals(before, db.read(c -> rows(c, "SELECT * FROM sonic_station")));
+            assertTrue(db.read(c -> rows(c, "SELECT * FROM sonic_radio_batch WHERE request_id='prepare'")).isEmpty());
+            assertTrue(ok(server, "getSparrowHomeAlbums", false, Map.of()).at("/homeAlbums/shelves/unexplored").isArray());
             Javalin running = server;
             try (var callers = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
                 var concurrent = callers.submit(() -> ok(running, "startSparrowRadio", true, start).path("sonicRadio"));
@@ -192,6 +202,18 @@ class SonicIntegrationTest {
             server = server(db);
             assertEquals(second, ok(server, "continueSparrowRadio", true, continuation).path("sonicRadio"));
             assertEquals(2, ok(server, "continueSparrowRadio", true, deepCutsNext).at("/sonicRadio/revision").asInt());
+            var release = ok(server, "startSparrowRadio", true, Map.of("requestId", "intense", "preset", "release",
+                    "referenceTrackIds", PlexImport.json(List.of(seed)), "excludedTrackIds", PlexImport.json(List.of(end))));
+            assertTrue(release.at("/sonicRadio/entry").size() > 0);
+            release.at("/sonicRadio/entry").forEach(track -> assertNotEquals(end, track.path("id").asText()));
+            long now = System.currentTimeMillis();
+            for (int n = 1; n <= 4; n++)
+                ok(server, "scrobble", true, Map.of("id", seed, "time", Long.toString(now - n * 600_000L)));
+            var home = ok(server, "getSparrowHomeAlbums", false, Map.of()).path("homeAlbums");
+            assertTrue(home.has("anchor"));
+            assertEquals(home, ok(server, "getSparrowHomeAlbums", false, Map.of()).path("homeAlbums"));
+            assertEquals(seed, ok(server, "startSparrowRadio", true, Map.of("requestId", "known", "preset", "comfort"))
+                    .at("/sonicRadio/entry/0/id").asText());
             assertFalse(ok(server, "getSparrowSonicAnalysisStatus", false, Map.of()).at("/sonicAnalysisStatus/active").asBoolean());
             Path backup = root.resolve("radio-backup.sqlite");
             db.exportSnapshot(backup);

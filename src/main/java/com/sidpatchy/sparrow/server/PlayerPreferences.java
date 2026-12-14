@@ -79,12 +79,12 @@ final class PlayerPreferences {
         }
     }
 
-    static Map<String, Object> preferences(Database db, String username, boolean defaults)
+    static Map<String, Object> preferences(Database db, String username, boolean defaults, boolean self)
             throws SQLException {
-        return db.read(c -> Map.of("preferences", effective(c, username, defaults)));
+        return db.read(c -> Map.of("preferences", effective(c, username, defaults, self)));
     }
 
-    private static Map<String, String> effective(Connection c, String username, boolean defaults)
+    private static Map<String, String> effective(Connection c, String username, boolean defaults, boolean self)
             throws SQLException {
         var result = new LinkedHashMap<String, String>();
         for (var row :
@@ -98,11 +98,12 @@ final class PlayerPreferences {
                     rows(c, "SELECT name,value FROM player_preference WHERE username=?", username))
                 result.put((String) row.get("name"), (String) row.get("value"));
         }
+        if (!self) result.remove("personalMixes");
         return result;
     }
 
     static Map<String, Object> setPreferences(
-            Database db, Context ctx, String username, boolean defaults) throws SQLException {
+            Database db, Context ctx, String username, boolean defaults, boolean self) throws SQLException {
         requirePost(ctx);
         var values = new LinkedHashMap<String, String>();
         for (String entry : params(ctx, "preference")) {
@@ -110,6 +111,7 @@ final class PlayerPreferences {
             if (split <= 0) throw new ApiError(10, "Invalid player preference");
             String name = entry.substring(0, split);
             String value = entry.substring(split + 1);
+            if ("personalMixes".equals(name) && (defaults || !self)) throw new ApiError(10, "Mixes belong to a listener");
             validate(name, value);
             values.put(name, value);
         }
@@ -132,13 +134,14 @@ final class PlayerPreferences {
                             entry.getKey(),
                             entry.getValue());
             }
-            return Map.of("preferences", effective(c, username, defaults));
+            return Map.of("preferences", effective(c, username, defaults, self));
         });
     }
 
     private static void validate(String name, String value) {
         boolean valid =
                 switch (name) {
+                    case "personalMixes" -> validMixes(value);
                     case "tabLabels", "coverMotion", "largeArtistCovers", "groupArtistReleases", "romanizedArtists" ->
                             Set.of("true", "false").contains(value);
                     case "backgroundSaturation" ->
@@ -149,6 +152,25 @@ final class PlayerPreferences {
                     default -> false;
                 };
         if (!valid) throw new ApiError(10, "Unsupported player preference: " + name);
+    }
+
+    private static boolean validMixes(String value) {
+        if (value.length() > 64_000) return false;
+        try {
+            var root = Responses.JSON.readTree(value);
+            if (root == null || !root.isObject()) return false;
+            for (var field : Map.of("saved", 24, "pinned", 6, "playlists", 24).entrySet()) {
+                var list = root.get(field.getKey());
+                if (list != null && (!list.isArray() || list.size() > field.getValue())) return false;
+            }
+            for (var mix : root.path("saved")) {
+                if (!mix.isObject() || mix.path("referenceTrackIds").size() > 12 ||
+                        mix.path("excludedTrackIds").size() > 128) return false;
+            }
+            return true;
+        } catch (java.io.IOException e) {
+            return false;
+        }
     }
 
     private static void requirePost(Context ctx) {

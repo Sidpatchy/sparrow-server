@@ -11,6 +11,27 @@ import java.time.Instant;
 import java.util.*;
 
 final class Playlists {
+    static List<Map<String, Object>> summaries(Connection c, String user, String owner) throws SQLException {
+        var lists = list(c, user, owner);
+        for (var list : lists) {
+            // Only fetch cover identifiers; loading every playlist's tracks and waveforms is expensive.
+            var covers = rows(c, """
+                    SELECT art.cover_id FROM (
+                        SELECT track_id,position FROM playlist_entry WHERE playlist_id=?
+                        UNION ALL
+                        SELECT l.track_id,i.position FROM plex_entry i
+                        JOIN plex_playlist p ON p.id=i.playlist_id JOIN plex_link l ON l.source=p.source AND l.guid=i.guid
+                        WHERE i.playlist_id=? AND NOT EXISTS (SELECT 1 FROM playlist WHERE id=i.playlist_id)
+                    ) entries JOIN track t ON t.id=entries.track_id
+                    JOIN catalog_edition_art art ON art.edition_id=t.edition_id
+                    WHERE t.available=1 AND art.cover_id IS NOT NULL
+                    GROUP BY art.cover_id ORDER BY min(entries.position) LIMIT 4
+                    """, list.get("id"), list.get("id"));
+            list.put("sparrowCovers", covers.stream().map(row -> row.get("cover_id")).toList());
+        }
+        return lists;
+    }
+
     static List<Map<String, Object>> list(Connection c, String user, String owner)
             throws SQLException {
         String viewer = user;
