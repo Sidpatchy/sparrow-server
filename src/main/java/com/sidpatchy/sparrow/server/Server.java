@@ -314,6 +314,7 @@ final class Server {
                 if (db.read(EmbeddedSonic::enabled)) {
                     extensions.add(Map.of("name", "sparrowSonicDiscovery", "versions", List.of(1)));
                     extensions.add(Map.of("name", "sparrowCustomRadio", "versions", List.of(1)));
+                    extensions.add(Map.of("name", "sparrowRadioPresets", "versions", List.of(1)));
                     extensions.add(Map.of("name", "sparrowSonicAnalysis", "versions", List.of(1)));
                 }
                 if (accounts.oidc() != null)

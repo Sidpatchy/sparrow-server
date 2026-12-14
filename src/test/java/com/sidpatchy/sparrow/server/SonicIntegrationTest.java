@@ -176,9 +176,22 @@ class SonicIntegrationTest {
             var changed = new HashMap<>(custom);
             changed.put("artistGap", "2");
             assertEquals(10, api(server, "alice", "startSparrowRadio", true, changed).at("/error/code").asInt());
+            var tuned = Map.of("requestId", "deep-cuts", "preset", "deepCuts", "feedbackTrackId", seed,
+                    "feedbackDirection", "-1", "count", "2");
+            var deepCuts = ok(server, "startSparrowRadio", true, tuned).path("sonicRadio");
+            assertEquals(2, deepCuts.path("entry").size());
+            assertEquals("rarelyPlayed", deepCuts.at("/reason/0/kind").asText());
+            assertEquals(deepCuts, ok(server, "startSparrowRadio", true, tuned).path("sonicRadio"));
+            var deepCutsNext = Map.of("requestId", "deep-cuts-next", "stationId", deepCuts.path("stationId").asText(),
+                    "revision", "1", "count", "2");
+            assertEquals(70, api(server, "bob", "continueSparrowRadio", true, deepCutsNext).at("/error/code").asInt());
+            assertEquals(10, api(server, "alice", "startSparrowRadio", true,
+                    Map.of("requestId", "bad-feedback", "preset", "deepCuts", "feedbackDirection", "1"))
+                    .at("/error/code").asInt());
             server.stop();
             server = server(db);
             assertEquals(second, ok(server, "continueSparrowRadio", true, continuation).path("sonicRadio"));
+            assertEquals(2, ok(server, "continueSparrowRadio", true, deepCutsNext).at("/sonicRadio/revision").asInt());
             assertFalse(ok(server, "getSparrowSonicAnalysisStatus", false, Map.of()).at("/sonicAnalysisStatus/active").asBoolean());
             Path backup = root.resolve("radio-backup.sqlite");
             db.exportSnapshot(backup);
